@@ -17,6 +17,7 @@ import db as dbmod  # noqa: E402
 import mb  # noqa: E402
 import admin  # noqa: E402
 import edits  # noqa: E402
+import spotify  # noqa: E402
 
 ROOT = dbmod.ROOT
 STATIC = Path(__file__).resolve().parent / "static"
@@ -116,7 +117,7 @@ def api_summary(q):
             "artists": r["ar"], "albums": r["al"], "tracks": r["tr"], "active_days": len(days),
             "longest_streak": longest, "best_day": {"date": best["d"], "count": best["n"]},
             "source": meta.get("source"), "imported_at": int(meta.get("imported_at", 0)),
-            "listened": listened(c, "", [])}
+            "spotify": int(meta.get("spotify", 0)), "listened": listened(c, "", [])}
 
 
 def api_period(q):
@@ -181,7 +182,8 @@ def api_scrobbles(q):
     c = conn()
     total = c.execute(f"SELECT COUNT(*) {base}", a).fetchone()[0]
     rows = c.execute(
-        f"SELECT s.ts, t.id track_id, t.name track, ar.id artist_id, ar.name artist, al.id album_id, al.name album "
+        f"SELECT s.ts, t.id track_id, t.name track, ar.id artist_id, ar.name artist, al.id album_id, al.name album, "
+        f"(SELECT source FROM sources WHERE scrobble_id = s.id) source "
         f"{base} ORDER BY s.ts DESC, s.id DESC LIMIT ? OFFSET ?", a + [limit, offset]).fetchall()
     return {"total": total, "items": [dict(r) for r in rows]}
 
@@ -548,6 +550,15 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.pick(c, flat)
             elif p == "/api/admin/history":
                 res = admin.history()
+            elif p == "/api/admin/spotify":
+                res = spotify.status()
+            elif p == "/api/admin/spotify/callback":  # the browser comes back from Spotify's login page
+                spotify.callback(flat)  # records its own error; the Spotify page shows it
+                self.send_response(302)
+                self.send_header("Location", "/#/spotify")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             else:
                 res = ({"error": "not found"}, 404)
         except admin.Bad as e:
@@ -565,7 +576,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Admin-Token") != edits.token():
                 return self.send_json({"error": "missing or wrong admin token"}, 403)
             n = int(self.headers.get("Content-Length") or 0)
-            if n > admin.MAX_IMAGE + 4096:
+            if n > (spotify.MAX_IMPORT if u.path == "/api/admin/spotify/import" else admin.MAX_IMAGE + 4096):
                 return self.send_json({"error": "request too large"}, 413)
             raw = self.rfile.read(n)
             ctype = (self.headers.get("Content-Type") or "").split(";")[0]
@@ -596,8 +607,25 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/admin/image-reset":
                 admin.reset_image(body["kind"], int(body["id"]))
                 return self.send_json({"ok": True})
+            if p == "/api/admin/spotify/connect":
+                return self.send_json({"url": spotify.connect_url()})
+            if p == "/api/admin/spotify/disconnect":
+                spotify.disconnect()
+                return self.send_json({"ok": True})
+            if p == "/api/admin/spotify/poll":
+                if spotify.off() or not spotify.connected():
+                    raise spotify.SpotifyError("not connected to Spotify")
+                n = spotify.poll_once()
+                stats = edits.rebuild() if n else None
+                return self.send_json({"ok": True, "added": n, "seconds": stats and stats["seconds"]})
+            if p == "/api/admin/spotify/import":
+                res = spotify.import_records(body)
+                stats = edits.rebuild()
+                return self.send_json({"ok": True, **res, "in_library": stats["spotify"], "seconds": stats["seconds"]})
             return self.send_json({"error": "not found"}, 404)
-        except admin.Bad as e:
+        except spotify.RateLimited as e:
+            self.send_json({"error": str(e)}, 429)
+        except (admin.Bad, spotify.SpotifyError) as e:
             self.send_json({"error": str(e)}, 400)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -641,6 +669,7 @@ def main():
         if not dbmod.DEFAULT_CSV.exists():
             raise SystemExit(f"No Last.fm export found. Put recenttracks-<name>.csv in {dbmod.ROOT} (see README).")
         print("building library...", dbmod.build(ops=edits.active()), flush=True)
+    dbmod.ensure_schema()
     mb.init_db()
     edits.token()
     if os.environ.get("FOUNDFM_NO_MB"):  # a test instance must never add a second MusicBrainz caller
@@ -649,6 +678,8 @@ def main():
         mb.start()
     else:
         print("MusicBrainz lookups are off: set `contact` in data/config.json (see README).", flush=True)
+    if spotify.start():
+        print(f"Spotify: polling every {spotify.POLL_SECONDS // 60} min while connected.", flush=True)
     threading.Thread(target=_worker, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"FoundFM on http://{HOST}:{PORT}", flush=True)
