@@ -18,9 +18,11 @@ data/img/ (artwork cache, custom images)
    entity tables. A *key* is the name with whitespace collapsed and case folded. `source` is `None` for the CSV.
 2. `load_spotify` + `add_spotify` add the counted Spotify plays (see below) that are not already there. Two plays
    are the same when their *play keys* (artist and track with letters and digits only, track without "feat. …")
-   match and they are at most `SAME_PLAY_SECONDS` (180) apart. Matching is one to one and nearest first
-   (`drop_same_plays`), so a track on repeat is never collapsed. Order: import copies beat live copies of the same
-   play, then the CSV beats both. Because this happens before the edit log, every edit applies to Spotify rows too.
+   match and they are at most `SAME_PLAY_SECONDS` (180) apart. A live play's start is only known to lie in
+   `[played_at - duration, played_at - 30 s]`, so against the CSV the distance is measured to that span; live and
+   import copies are compared by their end times (`played_at` and `ts`). Matching is one to one, smallest distance
+   first (`drop_same_plays`), so a track on repeat is never collapsed. Order: import copies beat live copies of the
+   same play, then the CSV beats both. Because this happens before the edit log, every edit applies to Spotify rows too.
 3. `apply_ops` replays the **active** edit-log operations in order (see below). A broken or stale operation is
    skipped with a reason, never fatal.
 4. Entities nobody scrobbles any more are pruned, ids are assigned from `ids.db`, and the result is written to a
@@ -113,7 +115,9 @@ expire or when the API answers 401. A refresh answered with `invalid_grant` drop
 The poller is one daemon thread like the MusicBrainz worker: `GET /me/player/recently-played?limit=50&after=<cursor>`,
 up to 5 pages per round, then the cursor (the newest `played_at` in ms) is stored so a restart resumes. A 429 waits
 exactly `Retry-After`; other errors back off 2, 4, 8 … minutes up to an hour and are shown as `last_error`. The
-library is rebuilt only when new plays arrived. `played_at` is the end of the play, so `ts = played_at - duration`.
+library is rebuilt only when new plays arrived. `played_at` is the end of the play (not documented by Spotify, but
+observed and relied on by other scrobblers; the history file's `ts` is the end too), so `ts = played_at - duration`,
+which is the start if the track played to the end.
 
 Import reads Extended streaming history records: skips records without a track name (podcasts, audiobooks) and those
 under 30 s, then counts `ms_played >= 240 s`, `reason_end == "trackdone"`, or `ms_played >= 50 %` of a known length

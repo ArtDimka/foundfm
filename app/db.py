@@ -118,61 +118,78 @@ def play_key(artist, track):
 
 
 def drop_same_plays(kept, incoming, window=SAME_PLAY_SECONDS):
-    """kept, incoming: [(ts, play_key, item)]. -> the incoming items that are not a play already in `kept`.
-    One to one: each kept play absorbs at most one incoming play, the nearest within `window` seconds, so a
-    short track on repeat (two real plays two minutes apart) is never collapsed into one."""
+    """kept: [(ts, play_key)]; incoming: [(lo, hi, play_key, item)] where the incoming play's time is somewhere in
+    [lo, hi] (a point when lo == hi). -> the incoming items that are not a play already in `kept`.
+    A pair matches when the gap between the kept time and [lo, hi] is at most `window` seconds. One to one, smallest
+    gap first (then nearest to lo): each kept play absorbs at most one incoming play, so a short track on repeat (two
+    real plays two minutes apart) is never collapsed into one."""
     times = {}
-    for ts, k, _ in kept:
+    for ts, k in kept:
         times.setdefault(k, []).append(ts)
     for v in times.values():
         v.sort()
-    used = {}
-    out = []
-    for ts, k, item in sorted(incoming, key=lambda x: x[0]):
+    pairs = []
+    for n, (lo, hi, k, _) in enumerate(incoming):
         tl = times.get(k)
-        best = None
-        if tl:
-            u = used.setdefault(k, set())
-            for j in range(bisect.bisect_left(tl, ts - window), bisect.bisect_right(tl, ts + window)):
-                if j not in u and (best is None or abs(tl[j] - ts) < abs(tl[best] - ts)):
-                    best = j
-        if best is None:
-            out.append(item)
-        else:
-            used[k].add(best)
-    return out
+        if not tl:
+            continue
+        for j in range(bisect.bisect_left(tl, lo - window), bisect.bisect_right(tl, hi + window)):
+            pairs.append((max(0, lo - tl[j], tl[j] - hi), abs(tl[j] - lo), n, j))
+    pairs.sort()
+    used_in, used_kept = set(), set()
+    for _, _, n, j in pairs:
+        k = incoming[n][2]
+        if n not in used_in and (k, j) not in used_kept:
+            used_in.add(n)
+            used_kept.add((k, j))
+    return [x[3] for n, x in enumerate(incoming) if n not in used_in]
 
 
 def load_spotify(path: Path):
-    """Counted Spotify plays as [(ts, artist, album, track, source)], source 'spotify:live' or 'spotify:import'.
-    A play that both the live poll and a history import recorded is kept once (the import's copy)."""
+    """Counted Spotify plays as [(ts, artist, album, track, source, lo, hi)], source 'spotify:live' or
+    'spotify:import'; the play started somewhere in [lo, hi].
+
+    An imported record knows when it started (end - ms_played), so lo == hi == ts. A live play only knows when it
+    ended (`played_at`) and the track length, not how long it played: it started between end - length (played to the
+    end) and end - 30 s (Spotify lists a play after about 30 s); ts is the first of these.
+    A play that both the live poll and a history import recorded is kept once (the import's copy). Both carry the
+    exact end time, so these two are matched on it."""
     if not path.exists():
         return []
     c = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     try:
-        rows = c.execute("SELECT ts, artist, album, track, source FROM plays WHERE counted = 1").fetchall()
+        rows = c.execute("SELECT ts, artist, album, track, source, ended_ms, duration_ms FROM plays "
+                         "WHERE counted = 1").fetchall()
     except sqlite3.OperationalError:  # created but never written
         rows = []
     finally:
         c.close()
-    rows = [(ts, " ".join(ar.split()), " ".join((al or "").split()), " ".join(tr.split()), "spotify:" + src)
-            for ts, ar, al, tr, src in rows]
-    rows = [r for r in rows if r[1] and r[3]]
-    imported = [(r[0], play_key(r[1], r[3]), r) for r in rows if r[4] == "spotify:import"]
-    live = [(r[0], play_key(r[1], r[3]), r) for r in rows if r[4] != "spotify:import"]
-    return [x[2] for x in imported] + drop_same_plays(imported, live)
+    imported, live = [], []
+    for ts, ar, al, tr, src, ended_ms, dur in rows:
+        ar, al, tr = " ".join(ar.split()), " ".join((al or "").split()), " ".join(tr.split())
+        if not ar or not tr:
+            continue
+        end = ended_ms // 1000
+        if src == "import":
+            imported.append(((ts, ar, al, tr, "spotify:import", ts, ts), end))
+        else:
+            hi = max(ts, end - 30) if dur else ts
+            live.append(((ts, ar, al, tr, "spotify:live", ts, hi), end))
+    keep = drop_same_plays([(end, play_key(p[1], p[3])) for p, end in imported],
+                           [(end, end, play_key(p[1], p[3]), p) for p, end in live])
+    return [p for p, _ in imported] + keep
 
 
 def add_spotify(lib: Lib, plays) -> int:
-    """Add the plays the CSV does not already have (same artist + track within SAME_PLAY_SECONDS: the CSV row
-    stays). -> number added."""
+    """Add the plays the CSV does not already have (same artist + track, the CSV start within SAME_PLAY_SECONDS of
+    the play's possible start: the CSV row stays). -> number added."""
     if not plays:
         return 0
     names = {ak: v[0] for ak, v in lib.artists.items()}
     tnames = {k: v[0] for k, v in lib.tracks.items()}
-    kept = [(r[0], play_key(names[r[1]], tnames[(r[1], r[3])]), None) for r in lib.rows]
-    new = drop_same_plays(kept, [(p[0], play_key(p[1], p[3]), p) for p in plays])
-    for ts, artist, album, track, source in sorted(new, key=lambda p: p[0]):
+    kept = [(r[0], play_key(names[r[1]], tnames[(r[1], r[3])])) for r in lib.rows]
+    new = drop_same_plays(kept, [(p[5], p[6], play_key(p[1], p[3]), p) for p in plays])
+    for ts, artist, album, track, source, _, _ in sorted(new, key=lambda p: p[0]):
         _add(lib, ts, artist, album, track, source)
     return len(new)
 

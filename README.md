@@ -122,8 +122,10 @@ uses their own app; the Client ID is not shared.
 
 - A Spotify play with the same artist and track as a CSV scrobble within **3 minutes** is the same play (a
   Spotify-to-Last.fm scrobbler was running); the CSV row is kept. Names are compared with letters and digits only
-  and without "feat. …".
-- The same play seen live and in an imported file is counted once (the imported copy stays).
+  and without "feat. …". A live play does not say how long it played, so it may have started anywhere between
+  its end minus the track length and its end minus 30 seconds; the 3 minutes are counted from that span.
+- The same play seen live and in an imported file is counted once (the imported copy stays). Both know when the
+  play ended, so they are matched on the end time.
 - Matching is one to one, so playing a track twice in a row keeps both plays.
 
 Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, delete) apply to

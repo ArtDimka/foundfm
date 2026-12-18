@@ -459,6 +459,49 @@ class TestMerge(Base):
                       item(T0 + 245 + 120, "Ramones", "Blitzkrieg Bop", dur_ms=120_000))  # a third play only Spotify saw
         self.assertEqual(self.build()["scrobbles"], 3)
 
+    def test_live_and_import_of_a_long_track_skipped_late_count_once(self):
+        # an 8-minute track skipped after 250 s: the live start guess (end - length) is 230 s before the real start,
+        # but both sources know the same end time
+        self.write_csv([])
+        end = T0 + 10_000
+        self.add_live(item(end, "Tool", "Pneuma", dur_ms=480_000))
+        spotify.import_records([record(end, "Tool", "Pneuma", 250_000, "fwdbtn")])
+        self.assertEqual(self.build()["scrobbles"], 1)
+        self.assertEqual(self.lib_rows()[0][4], "spotify:import")
+
+    def test_live_and_import_with_the_half_rule_count_once_each(self):
+        # a 7-minute track played in full, then again and skipped after 215 s (over half): two plays, not three
+        self.write_csv([])
+        end = T0 + 20_000
+        self.add_live(item(end - 5000, "Yes", "Roundabout", dur_ms=420_000))
+        self.add_live(item(end, "Yes", "Roundabout", dur_ms=420_000))
+        r = spotify.import_records([record(end, "Yes", "Roundabout", 215_000, "fwdbtn"),
+                                    record(end - 5000, "Yes", "Roundabout", 420_000, "trackdone")])
+        self.assertEqual(r["added"], 2)
+        self.assertEqual(self.build()["scrobbles"], 2)
+
+    def test_csv_row_wins_over_a_live_play_skipped_late(self):
+        # Last.fm stamps the real start; the live play only knows it started between end - length and end - 30 s
+        start = T0 + 30_000
+        self.write_csv([(start, "Tool", "", "Pneuma")])
+        self.add_live(item(start + 250, "Tool", "Pneuma", dur_ms=480_000))
+        self.assertEqual(self.build()["scrobbles"], 1)
+        self.assertEqual(self.lib_rows()[0][4], None)
+
+    def test_long_track_played_twice_in_full_keeps_both(self):
+        start = T0 + 40_000
+        self.write_csv([(start, "Tool", "", "Pneuma"), (start + 480, "Tool", "", "Pneuma")])
+        self.add_live(item(start + 480, "Tool", "Pneuma", dur_ms=480_000),
+                      item(start + 960, "Tool", "Pneuma", dur_ms=480_000),
+                      item(start + 1440, "Tool", "Pneuma", dur_ms=480_000))  # a third play only Spotify saw
+        self.assertEqual(self.build()["scrobbles"], 3)
+
+    def test_csv_window_is_three_minutes_inclusive(self):
+        self.write_csv([(T0, "Muse", "", "Hysteria"), (T0 + 5000 - 181, "Muse", "", "Hysteria")])
+        spotify.import_records([record(T0 + 180 + 240, "Muse", "Hysteria", 240_000),   # starts 180 s later: same
+                                record(T0 + 5000 + 240, "Muse", "Hysteria", 240_000)])  # 181 s: another play
+        self.assertEqual(self.build()["scrobbles"], 3)
+
     def test_edits_apply_to_spotify_scrobbles(self):
         self.write_csv([(T0, "Linkin Park", "Meteora", "Numb")])
         self.add_live(item(T0 + 5000, "LinkinPark", "Faint", album="", dur_ms=160_000))  # Spotify-only artist spelling
