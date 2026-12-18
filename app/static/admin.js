@@ -1,0 +1,340 @@
+/* FoundFM edit mode: rename / merge / set album / delete scrobble / change image, plus the clean-up queues
+   and the edit history. Talks to /api/admin/*. Every change is an undoable entry in the edit log. */
+(() => {
+'use strict';
+const F = window.FFM;
+const { esc, fmt, link, sec } = F;
+const $ = (s, el = document) => el.querySelector(s);
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const LS = 'ffm.admin';
+const isOn = () => { try { return localStorage.getItem(LS) === '1'; } catch { return false; } };
+const apply = () => document.body.classList.toggle('admin', isOn());
+apply();
+
+/* ---------------------------------------------------------------- plumbing */
+let tok = null;
+async function token() {
+  if (!tok) tok = (await F.api('/api/admin/token')).token;
+  return tok;
+}
+async function post(path, body, raw, ctype) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'X-Admin-Token': await token(), 'Content-Type': ctype || 'application/json' },
+    body: raw ?? JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function toast(html, { undo, ms = 9000, warn = false } = {}) {
+  const box = $('#toasts');
+  const el = document.createElement('div');
+  el.className = 'toast' + (warn ? ' warn' : '');
+  el.innerHTML = `<span>${html}</span>${undo ? '<button data-ad="toast-undo">Undo</button>' : ''}<button data-ad="toast-x" aria-label="Close">×</button>`;
+  el.addEventListener('click', async e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.ad === 'toast-undo') { el.remove(); await undoOps(undo, true); }
+    else el.remove();
+  });
+  box.appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+function busy(text) {
+  const el = document.createElement('div');
+  el.className = 'busy';
+  el.innerHTML = `<div><i></i>${esc(text)}</div>`;
+  document.body.appendChild(el);
+  return () => el.remove();
+}
+async function runOps(ops, okText, goto) {
+  const done = busy('Saving and rebuilding the library…');
+  try {
+    const r = await post('/api/admin/ops', { ops });
+    const bad = Object.values(r.status).filter(s => s && s.startsWith('skipped'));
+    done();
+    await F.reload(goto);
+    if (bad.length) toast(`Saved, but ${bad.length} step(s) did nothing: ${esc(bad[0])}`, { warn: true, undo: r.ids });
+    else toast(`${okText || 'Saved'} · ${r.seconds}s`, { undo: r.ids });
+    return r;
+  } catch (e) {
+    done();
+    toast(esc(e.message), { warn: true });
+    return null;
+  }
+}
+async function undoOps(ids, undone) {
+  const done = busy(undone ? 'Undoing…' : 'Redoing…');
+  try {
+    for (const id of ids) await post('/api/admin/undo', { id, undone });
+    done();
+    await F.reload();
+    toast(undone ? 'Undone' : 'Redone', { ms: 4000 });
+  } catch (e) { done(); toast(esc(e.message), { warn: true }); }
+}
+
+/* ---------------------------------------------------------------- modal + picker */
+function modal(title, body, buttons) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="mb">${body}</div>
+    <div class="mact">${buttons.map((b, i) => `<button data-i="${i}" class="${b.cls || ''}">${esc(b.label)}</button>`).join('')}</div></div>`;
+  document.body.appendChild(bg);
+  const close = () => bg.remove();
+  bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+  bg.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  bg.addEventListener('click', e => {
+    const b = e.target.closest('.mact button');
+    if (b) buttons[+b.dataset.i].onClick?.({ close, el: bg });
+  });
+  setTimeout(() => $('input:not([type=radio]):not([type=file]), select', bg)?.focus(), 30);
+  return { close, el: bg };
+}
+function picker(host, { kind, artistId, placeholder, onPick }) {
+  host.innerHTML = `<input type="search" class="pk-in" placeholder="${esc(placeholder)}" autocomplete="off"><div class="pk-list"></div>`;
+  const input = $('.pk-in', host), list = $('.pk-list', host);
+  const load = async () => {
+    const q = input.value.trim();
+    if (kind === 'artist' && q.length < 2) { list.innerHTML = ''; return; }
+    const d = await F.api('/api/admin/pick', { kind, artist_id: artistId, q });
+    list.innerHTML = d.items.length ? d.items.map(it => `<button type="button" data-id="${it.id}" data-name="${esc(it.name)}"><b>${esc(it.name)}</b><span>${fmt(it.n)}</span></button>`).join('') : '<div class="muted" style="padding:8px">Nothing found</div>';
+  };
+  input.addEventListener('input', debounce(load, 200));
+  list.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    list.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
+    onPick({ id: +b.dataset.id, name: b.dataset.name });
+  });
+  if (kind !== 'artist') load();
+}
+
+/* ---------------------------------------------------------------- dialogs */
+function renameDialog(kind, id, name) {
+  const m = modal(`Rename ${kind}`, `<input type="text" id="rn" value="${esc(name)}" maxlength="300" style="width:100%">
+    <p class="muted" style="font-size:13px;margin:10px 0 0">Changes the displayed name only. To fix a duplicate, use Merge instead.</p>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Rename', cls: 'pri', onClick: async ({ close, el }) => {
+      const v = $('#rn', el).value.trim();
+      if (!v || v === name) return close();
+      close();
+      await runOps([{ type: 'rename', kind, id, name: v }], 'Renamed');
+    } },
+  ]);
+  $('#rn', m.el).select();
+}
+function mergeDialog(kind, id, name, artistId) {
+  let target = null;
+  const hint = { artist: 'Search for the artist to merge into', album: "Pick the album (of the same artist) to merge into", track: 'Pick the track (of the same artist) to merge into' }[kind];
+  const m = modal(`Merge ${kind} “${name}”`, `<p style="margin:0 0 10px">All scrobbles of <b>${esc(name)}</b> will move to the one you choose. The name disappears; undo restores it.</p><div id="pk"></div><div id="mtxt" class="muted" style="margin-top:10px;font-size:13px"></div>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Merge', cls: 'pri', onClick: async ({ close }) => {
+      if (!target) return;
+      close();
+      await runOps([{ type: 'merge', kind, from: id, into: target.id }], 'Merged', `#/${kind}/${target.id}`);
+    } },
+  ]);
+  picker($('#pk', m.el), { kind, artistId, placeholder: hint, onPick: t => {
+    if (t.id === id) { target = null; $('#mtxt', m.el).textContent = "That's the same item."; return; }
+    target = t;
+    $('#mtxt', m.el).innerHTML = `“${esc(name)}” → <b>${esc(t.name)}</b>`;
+  } });
+}
+function setAlbumDialog(trackIds, artistId, artistName, text) {
+  let chosen = null;
+  const m = modal('Set album', `<p style="margin:0 0 10px">${esc(text)} <span class="muted">(${esc(artistName)})</span></p>
+    <div id="pk"></div>
+    <p class="muted" style="margin:12px 0 4px;font-size:13px">…or a new album name</p>
+    <input type="text" id="newal" placeholder="New album title" maxlength="300" style="width:100%">
+    <label class="chk"><input type="radio" name="sc" value="missing" checked> Only scrobbles that have no album</label>
+    <label class="chk"><input type="radio" name="sc" value="all"> All scrobbles of these tracks (replaces existing albums)</label>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Set album', cls: 'pri', onClick: async ({ close, el }) => {
+      const name = $('#newal', el).value.trim();
+      if (!chosen && !name) { $('#newal', el).focus(); return; }
+      const scope = el.querySelector('input[name=sc]:checked').value;
+      close();
+      await runOps([{ type: 'set_album', tracks: trackIds, album_id: name ? null : chosen.id, album_name: name || null, scope }], 'Album set');
+    } },
+  ]);
+  picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; $('#newal', m.el).value = ''; } });
+}
+function hideDialog(trackId, ts, label) {
+  modal('Delete scrobble', `<p style="margin:0">Remove this scrobble from the library?</p><p class="muted" style="margin:8px 0 0">${esc(label)}</p>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">Your CSV is not touched; undo brings it back.</p>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Delete', cls: 'danger', onClick: async ({ close }) => { close(); await runOps([{ type: 'hide', track_id: trackId, ts }], 'Scrobble deleted'); } },
+  ]);
+}
+function imageDialog(kind, id, name) {
+  const m = modal(`Image for ${kind} “${name}”`, `
+    <div class="drop" id="drop">Drop an image here, or <label class="lnk">choose a file<input type="file" id="file" accept="image/*" hidden></label></div>
+    <p class="muted" style="margin:14px 0 6px;font-size:13px">…or paste an image link</p>
+    <input type="text" id="imgurl" placeholder="https://…" style="width:100%">`, [
+    { label: 'Back to automatic', onClick: async ({ close }) => { close(); await imgDone(kind, id, () => post('/api/admin/image-reset', { kind, id }), 'Image reset'); } },
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Use link', cls: 'pri', onClick: async ({ close, el }) => {
+      const url = $('#imgurl', el).value.trim();
+      if (!url) return;
+      close();
+      await imgDone(kind, id, () => post(`/api/admin/image?kind=${kind}&id=${id}`, { url }), 'Image saved');
+    } },
+  ]);
+  const send = async file => { if (!file) return; m.close(); await imgDone(kind, id, () => post(`/api/admin/image?kind=${kind}&id=${id}`, null, file, file.type || 'image/jpeg'), 'Image saved'); };
+  $('#file', m.el).addEventListener('change', e => send(e.target.files[0]));
+  const drop = $('#drop', m.el);
+  ['dragover', 'dragenter'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, () => drop.classList.remove('over')));
+  drop.addEventListener('drop', e => { e.preventDefault(); send(e.dataTransfer.files[0]); });
+}
+async function imgDone(kind, id, fn, text) {
+  const done = busy('Saving image…');
+  try { await fn(); F.bumpImg(kind, id); done(); toast(text, { ms: 4000 }); F.route(); }
+  catch (e) { done(); toast(esc(e.message), { warn: true }); }
+}
+
+/* ---------------------------------------------------------------- pieces used by the normal pages */
+function entityBar(kind, e) {
+  if (!isOn()) return '';
+  const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
+  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}
+    ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}</div>`;
+}
+const rowTool = it => isOn() ? `<button class="x" data-ad="hide" data-t="${it.track_id}" data-ts="${it.ts}" data-label="${esc(it.track)} — ${esc(it.artist)}" title="Delete this scrobble" aria-label="Delete this scrobble">×</button>` : '';
+
+/* ---------------------------------------------------------------- clean-up page */
+const ST = { groups: {} };
+const pageNo = q => Math.max(0, +(q.get('page') || 0));
+const PS = 50;
+
+function tabs(cur) {
+  const t = [['noalbum', 'Tracks without album'], ['dups', 'Possible duplicates'], ['mb', 'No MusicBrainz match']];
+  return `<div class="seg" style="margin:14px 0 22px">${t.map(([k, l]) => `<a class="segb ${cur === k ? 'on' : ''}" href="#/cleanup?tab=${k}">${l}</a>`).join('')}</div>`;
+}
+const pager = (base, page, total) => {
+  const pages = Math.max(1, Math.ceil(total / PS));
+  return `<div class="pager"><a class="btn ${page === 0 ? 'off' : ''}" href="${base}&page=${page - 1}">← Prev</a><span class="num">${fmt(total)} · page ${page + 1} / ${fmt(pages)}</span><a class="btn ${page + 1 >= pages ? 'off' : ''}" href="${base}&page=${page + 1}">Next →</a></div>`;
+};
+
+async function cleanup(token, q) {
+  const tab = q.get('tab') || 'noalbum';
+  const head = `<div class="page-h"><h1>Clean-up</h1><p class="muted" style="margin:6px 0 0">Fix what the Last.fm export got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
+  if (tab === 'dups') return head + await dupsTab(q);
+  if (tab === 'mb') return head + await mbTab(q);
+  return head + await noAlbumTab(q);
+}
+
+async function noAlbumTab(q) {
+  const page = pageNo(q), artistId = q.get('artist_id'), search = q.get('q') || '', only = q.get('only') === '1';
+  const d = await F.api('/api/admin/no-album', { limit: PS, offset: page * PS, artist_id: artistId, q: search, only_suggested: only ? 1 : '' });
+  const base = `#/cleanup?tab=noalbum${artistId ? `&artist_id=${artistId}` : ''}${search ? `&q=${encodeURIComponent(search)}` : ''}${only ? '&only=1' : ''}`;
+  const first = d.items[0];
+  const bulk = artistId && d.items.length ? `<button class="pri" data-ad="na-bulk" data-artist-id="${artistId}" data-artist="${esc(first.artist)}" data-ids="${d.items.map(i => i.track_id).join(',')}">Set album for the ${d.items.length} tracks listed…</button>` : '';
+  const rows = d.items.map(it => {
+    const s = it.suggestion;
+    return `<div class="na">
+      <span class="tt">${link('track', it.track_id, it.track)}</span>
+      <span class="ar">${link('artist', it.artist_id, it.artist)} <a class="flt" href="#/cleanup?tab=noalbum&artist_id=${it.artist_id}" title="Only this artist">⌖</a></span>
+      <span class="cn num" title="Scrobbles with no album">${fmt(it.n_without)}${it.n_with ? ` <i>of ${fmt(it.n_without + it.n_with)}</i>` : ''}</span>
+      <span class="sg">${s ? `→ <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}</i>` : '<i class="muted">no suggestion</i>'}</span>
+      <span class="ac">${s ? `<button data-ad="na-apply" data-id="${it.track_id}" data-album="${s.album_id}">Apply</button>` : ''}<button data-ad="na-choose" data-id="${it.track_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
+  }).join('');
+  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks have scrobbles without an album (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion.</div>
+    <div class="cu-act">${!artistId && !search && !only && d.with_suggestion ? `<button class="pri" data-ad="na-all" data-n="${d.with_suggestion}">Apply all ${fmt(d.with_suggestion)} suggestions</button>` : ''}${bulk}</div></div>
+    <div class="bar-tools"><input type="search" id="naq" value="${esc(search)}" placeholder="Search track or artist" data-base="${esc(base.replace(/&q=[^&]*/, ''))}">
+      <label class="chk" style="margin:0"><input type="checkbox" id="naonly" ${only ? 'checked' : ''}> Only with a suggestion</label>
+      ${artistId ? '<a class="btn" href="#/cleanup?tab=noalbum">Show all artists</a>' : ''}</div>
+    ${d.items.length ? `<div class="na head"><span>Track</span><span>Artist</span><span class="cn">No album</span><span>Suggested album</span><span></span></div>${rows}${pager(base, page, d.total)}` : '<div class="muted" style="padding:30px 0">Nothing here. 🎉</div>'}`;
+}
+
+async function dupsTab(q) {
+  const kind = q.get('kind') || 'artist';
+  const d = await F.api('/api/admin/duplicates', { kind });
+  ST.groups = {};
+  const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=dups&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
+  const cards = d.groups.map(g => {
+    ST.groups[g.gkey] = g;
+    return `<div class="dup" data-g="${g.gkey}">
+      <div class="dup-h"><span class="muted">${esc(g.why)}${g.artist ? ` · ${link('artist', g.artist_id, g.artist)}` : ''}</span><span class="num muted">${fmt(g.scrobbles)} scrobbles</span></div>
+      ${g.members.map((m, i) => `<label class="dm"><input type="radio" name="k${g.gkey}" value="${m.id}" ${i === 0 ? 'checked' : ''}><span class="nm">${link(kind, m.id, m.name)}</span><span class="num muted">${fmt(m.scrobbles)}</span></label>`).join('')}
+      <div class="dup-a"><button class="pri" data-ad="dup-merge" data-g="${g.gkey}">Merge others into the selected</button><button data-ad="dup-no" data-g="${g.gkey}">Not duplicates</button></div></div>`;
+  }).join('');
+  return `<div class="seg" style="margin-bottom:18px">${sub}</div>${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups, largest first. Pick the correct spelling in each group; names are never merged without your click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
+}
+
+async function mbTab(q) {
+  const kind = q.get('kind') || 'artist', page = pageNo(q);
+  const d = await F.api('/api/admin/mb-missing', { kind, limit: PS, offset: page * PS });
+  const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=mb&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
+  return `<div class="seg" style="margin-bottom:14px">${sub}</div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.</p>
+    ${d.items.length ? d.items.map(it => `<div class="row" style="grid-template-columns:minmax(0,1fr) 80px"><div class="tx"><b>${link(kind, it.id, it.name)}</b>${it.artist ? `<i>${esc(it.artist)}</i>` : ''}</div><span class="cn">${fmt(it.n)}</span></div>`).join('') + pager(`#/cleanup?tab=mb&kind=${kind}`, page, d.total) : '<div class="muted" style="padding:30px 0">Nothing yet.</div>'}`;
+}
+
+async function history() {
+  const d = await F.api('/api/admin/history');
+  const when = ts => new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  return `<div class="page-h"><h1>Edit history</h1><p class="muted" style="margin:6px 0 18px">Newest first. Undo takes a change out of the library; Redo puts it back. Nothing here touches your CSV.</p></div>
+    ${d.items.length ? d.items.map(o => `<div class="hist-row ${o.undone ? 'undone' : ''}"><span class="muted num">${when(o.ts)}</span><span class="lb">${esc(o.label)}${o.status && o.status !== 'applied' ? ` <i class="warnt">${esc(o.status)}</i>` : ''}</span>
+      <button data-ad="${o.undone ? 'redo' : 'undo'}" data-op="${o.id}">${o.undone ? 'Redo' : 'Undo'}</button></div>`).join('') : '<div class="muted">No edits yet.</div>'}`;
+}
+
+/* ---------------------------------------------------------------- events */
+const H = {
+  toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } apply(); F.route(); },
+  rename: b => renameDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
+  merge: b => mergeDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artistId ? +b.dataset.artistId : null),
+  setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
+  image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
+  hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
+  'na-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: +b.dataset.album, scope: 'missing' }], 'Album set'),
+  'na-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.track}”.`),
+  'na-bulk': b => setAlbumDialog(b.dataset.ids.split(',').map(Number), +b.dataset.artistId, b.dataset.artist, `Album for ${b.dataset.ids.split(',').length} tracks.`),
+  'na-all': b => modal('Apply all suggestions', `<p style="margin:0 0 8px">This sets the album for <b>${fmt(b.dataset.n)}</b> tracks that have no album on some scrobbles, using the album the same track already has on its other scrobbles (or the MusicBrainz tracklist).</p><p class="muted" style="margin:0">One undo step reverts all of it.</p>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Apply all', cls: 'pri', onClick: async ({ close }) => { close(); await runOps([{ type: 'apply_suggestions' }], 'Suggestions applied'); } },
+  ]),
+  async 'dup-merge'(b) {
+    const g = ST.groups[b.dataset.g], card = b.closest('.dup');
+    const keep = +card.querySelector('input:checked').value;
+    const others = g.members.filter(m => m.id !== keep);
+    const names = others.map(m => `“${esc(m.name)}”`).join(', ');
+    const target = g.members.find(m => m.id === keep).name;
+    modal('Merge', `<p style="margin:0">${names} → <b>${esc(target)}</b></p><p class="muted" style="margin:8px 0 0">${fmt(others.reduce((s, m) => s + m.scrobbles, 0))} scrobbles move over.</p>`, [
+      { label: 'Cancel', onClick: ({ close }) => close() },
+      { label: 'Merge', cls: 'pri', onClick: async ({ close }) => { close(); await runOps(others.map(m => ({ type: 'merge', kind: g.kind, from: m.id, into: keep })), 'Merged'); } },
+    ]);
+  },
+  async 'dup-no'(b) {
+    const g = ST.groups[b.dataset.g];
+    try { await post('/api/admin/dismiss', { kind: g.kind, gkey: g.gkey }); b.closest('.dup').remove(); } catch (e) { toast(esc(e.message), { warn: true }); }
+  },
+  undo: b => undoOps([+b.dataset.op], true),
+  redo: b => undoOps([+b.dataset.op], false),
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-ad]');
+  if (b && H[b.dataset.ad]) { e.preventDefault(); H[b.dataset.ad](b); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'naonly') {
+    const base = $('#naq').dataset.base.replace(/&only=1/, '');
+    location.hash = base + (e.target.checked ? '&only=1' : '') + ($('#naq').value.trim() ? `&q=${encodeURIComponent($('#naq').value.trim())}` : '');
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.id === 'naq' && e.key === 'Enter') {
+    const base = e.target.dataset.base.replace(/&only=1/, '');
+    location.hash = base + ($('#naonly').checked ? '&only=1' : '') + (e.target.value.trim() ? `&q=${encodeURIComponent(e.target.value.trim())}` : '');
+  }
+});
+
+window.FFM_ADMIN = {
+  on: isOn, entityBar, rowTool,
+  afterRender() { apply(); },
+};
+window.FFM_PAGES = {
+  cleanup: async (token, q) => cleanup(token, q),
+  history: async () => history(),
+};
+})();

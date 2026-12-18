@@ -1,0 +1,662 @@
+"""FoundFM: local read-only web service over the scrobble library (stdlib only)."""
+import json
+import mimetypes
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import db as dbmod  # noqa: E402
+import mb  # noqa: E402
+import admin  # noqa: E402
+import edits  # noqa: E402
+
+ROOT = dbmod.ROOT
+STATIC = Path(__file__).resolve().parent / "static"
+IMG_DIR = dbmod.DATA / "img"
+import os  # noqa: E402
+import config  # noqa: E402
+HOST, PORT = "127.0.0.1", config.CFG["port"]
+USERNAME = config.username()
+TZ_OFFSET = int(config.CFG["timezone_offset_hours"] * 3600)
+TZ_NAME = config.CFG["timezone"]
+
+
+def conn():
+    return dbmod.connect()
+
+
+def ints(q, name, default=None):
+    v = q.get(name, [None])[0]
+    if v in (None, ""):
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        return default
+
+
+def strv(q, name, default=""):
+    return (q.get(name, [default])[0] or default).strip()
+
+
+def where_clause(q, alias="s"):
+    """Common filters: from/to (unix ts), artist_id, album_id, track_id."""
+    parts, args = [], []
+    f, t = ints(q, "from"), ints(q, "to")
+    if f is not None:
+        parts.append(f"{alias}.ts >= ?"); args.append(f)
+    if t is not None:
+        parts.append(f"{alias}.ts <= ?"); args.append(t)
+    for k in ("artist_id", "album_id", "track_id"):
+        v = ints(q, k)
+        if v is not None:
+            parts.append(f"{alias}.{k} = ?"); args.append(v)
+    return (" WHERE " + " AND ".join(parts)) if parts else "", args
+
+
+def like(q):
+    s = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{s.casefold()}%"
+
+
+# ---------------------------------------------------------------- API
+def listened(c, w, a):
+    """Time listened, from MusicBrainz track lengths. Unknown lengths are extrapolated from the known share."""
+    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok'), 0) k, "
+                  "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms END), 0) ms "
+                  f"FROM scrobbles s LEFT JOIN mb.track_len m ON m.track_id = s.track_id{w}", a).fetchone()
+    cov = (r["k"] / r["n"]) if r["n"] else 0
+    known = r["ms"] / 1000
+    return {"known_seconds": known, "coverage": cov, "est_seconds": (known / cov) if cov else None}
+
+
+def api_mb(q):
+    return mb.status()
+
+
+def api_genres(q):
+    """Top genres by scrobbles: every scrobble counts for the top-3 MusicBrainz genres of its artist."""
+    w, a = where_clause(q)
+    c = conn()
+    base = ("WITH g AS (SELECT local_id, name, ROW_NUMBER() OVER (PARTITION BY local_id ORDER BY votes DESC, name) rn "
+            "FROM mb.mb_genre WHERE kind = 'artist') ")
+    rows = c.execute(base + "SELECT g.name, COUNT(*) c FROM scrobbles s JOIN g ON g.local_id = s.artist_id AND g.rn <= 3"
+                     f"{w} GROUP BY g.name ORDER BY c DESC, g.name LIMIT ?", a + [ints(q, "limit", 15)]).fetchall()
+    cov = c.execute(base + "SELECT COUNT(*) FROM scrobbles s WHERE EXISTS (SELECT 1 FROM g WHERE g.local_id = s.artist_id)"
+                    + (" AND " + w[7:] if w else ""), a).fetchone()[0]
+    tot = c.execute(f"SELECT COUNT(*) FROM scrobbles s{w}", a).fetchone()[0]
+    return {"items": [{"name": r["name"], "c": r["c"]} for r in rows], "coverage": (cov / tot) if tot else 0}
+
+
+def api_summary(q):
+    c = conn()
+    r = c.execute("SELECT COUNT(*) n, MIN(ts) f, MAX(ts) l, COUNT(DISTINCT artist_id) ar, "
+                  "COUNT(DISTINCT album_id) al, COUNT(DISTINCT track_id) tr FROM scrobbles").fetchone()
+    days = [d[0] for d in c.execute(
+        "SELECT DISTINCT date(ts + ?, 'unixepoch') FROM scrobbles ORDER BY 1", (TZ_OFFSET,))]
+    best = c.execute("SELECT date(ts + ?, 'unixepoch') d, COUNT(*) n FROM scrobbles GROUP BY d "
+                     "ORDER BY n DESC LIMIT 1", (TZ_OFFSET,)).fetchone()
+    longest = cur = 0
+    prev = None
+    for d in days:
+        dd = date.fromisoformat(d)
+        cur = cur + 1 if prev and (dd - prev).days == 1 else 1
+        longest = max(longest, cur)
+        prev = dd
+    meta = dict(c.execute("SELECT k, v FROM meta").fetchall())
+    return {"user": USERNAME, "tz": TZ_NAME, "tz_offset": TZ_OFFSET, "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
+            "artists": r["ar"], "albums": r["al"], "tracks": r["tr"], "active_days": len(days),
+            "longest_streak": longest, "best_day": {"date": best["d"], "count": best["n"]},
+            "source": meta.get("source"), "imported_at": int(meta.get("imported_at", 0)),
+            "listened": listened(c, "", [])}
+
+
+def api_period(q):
+    """Stats for an arbitrary period (from/to)."""
+    c = conn()
+    w, a = where_clause(q)
+    r = c.execute(f"SELECT COUNT(*) n, COUNT(DISTINCT artist_id) ar, COUNT(DISTINCT album_id) al, "
+                  f"COUNT(DISTINCT track_id) tr, COUNT(DISTINCT date(ts + {TZ_OFFSET}, 'unixepoch')) d, "
+                  f"MIN(ts) f, MAX(ts) l FROM scrobbles s{w}", a).fetchone()
+    return {"scrobbles": r["n"], "artists": r["ar"], "albums": r["al"], "tracks": r["tr"],
+            "active_days": r["d"], "first_ts": r["f"], "last_ts": r["l"], "listened": listened(c, w, a)}
+
+
+TOP_SQL = {
+    "artists": ("SELECT a.id id, a.name name, NULL artist, NULL artist_id, COUNT(*) c FROM scrobbles s "
+                "JOIN artists a ON a.id = s.artist_id{w} GROUP BY a.id", "a.name"),
+    "albums": ("SELECT al.id id, al.name name, a.name artist, a.id artist_id, COUNT(*) c FROM scrobbles s "
+               "JOIN albums al ON al.id = s.album_id JOIN artists a ON a.id = al.artist_id{w} GROUP BY al.id",
+               "al.name || ' ' || a.name"),
+    "tracks": ("SELECT t.id id, t.name name, a.name artist, a.id artist_id, COUNT(*) c FROM scrobbles s "
+               "JOIN tracks t ON t.id = s.track_id JOIN artists a ON a.id = t.artist_id{w} GROUP BY t.id",
+               "t.name || ' ' || a.name"),
+}
+
+
+def api_top(q):
+    kind = strv(q, "type", "artists")
+    if kind not in TOP_SQL:
+        return {"error": "bad type"}, 400
+    limit = min(ints(q, "limit", 20), 200)
+    offset = ints(q, "offset", 0)
+    search = strv(q, "q")
+    w, a = where_clause(q)
+    sql, search_col = TOP_SQL[kind]
+    sql = sql.format(w=w)
+    if search:
+        # filter on names via a HAVING-free wrapper
+        sql = f"SELECT * FROM ({sql}) WHERE lower(name || ' ' || coalesce(artist, '')) LIKE ? ESCAPE '\\'"
+        a = a + [like(search)]
+    c = conn()
+    stat = c.execute(f"SELECT COUNT(*) n, MAX(c) m FROM ({sql})", a).fetchone()
+    rows = c.execute(f"SELECT * FROM ({sql}) ORDER BY c DESC, name COLLATE NOCASE LIMIT ? OFFSET ?",
+                     a + [limit, offset]).fetchall()
+    items = [dict(r) for r in rows]
+    for i, it in enumerate(items):
+        it["rank"] = offset + i + 1
+    return {"type": kind, "total": stat["n"], "max": stat["m"] or 0, "items": items}
+
+
+def api_scrobbles(q):
+    limit = min(ints(q, "limit", 50), 200)
+    offset = ints(q, "offset", 0)
+    search = strv(q, "q")
+    w, a = where_clause(q)
+    if search:
+        cond = ("(lower(t.name) LIKE ? ESCAPE '\\' OR lower(ar.name) LIKE ? ESCAPE '\\' "
+                "OR lower(coalesce(al.name,'')) LIKE ? ESCAPE '\\')")
+        w = (w + " AND " + cond) if w else (" WHERE " + cond)
+        a = a + [like(search)] * 3
+    base = ("FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = s.artist_id "
+            "LEFT JOIN albums al ON al.id = s.album_id" + w)
+    c = conn()
+    total = c.execute(f"SELECT COUNT(*) {base}", a).fetchone()[0]
+    rows = c.execute(
+        f"SELECT s.ts, t.id track_id, t.name track, ar.id artist_id, ar.name artist, al.id album_id, al.name album "
+        f"{base} ORDER BY s.ts DESC, s.id DESC LIMIT ? OFFSET ?", a + [limit, offset]).fetchall()
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+def api_timeline(q):
+    unit = strv(q, "unit", "month")
+    fmt = {"day": "%Y-%m-%d", "month": "%Y-%m", "year": "%Y"}.get(unit)
+    if not fmt:
+        return {"error": "bad unit"}, 400
+    w, a = where_clause(q)
+    c = conn()
+    got = {r[0]: r[1] for r in c.execute(
+        f"SELECT strftime('{fmt}', ts + {TZ_OFFSET}, 'unixepoch') k, COUNT(*) FROM scrobbles s{w} GROUP BY k", a)}
+    if not got:
+        return {"unit": unit, "items": []}
+    keys = sorted(got)
+    first, last = keys[0], keys[-1]
+    f, t = ints(q, "from"), ints(q, "to")
+    # clamp the filled range to the requested period so empty edges show
+    if f is not None:
+        first = datetime.fromtimestamp(f + TZ_OFFSET, timezone.utc).strftime(fmt)
+    if t is not None:
+        last = datetime.fromtimestamp(t + TZ_OFFSET, timezone.utc).strftime(fmt)
+    out = []
+    if unit == "year":
+        out = [{"k": str(y), "c": got.get(str(y), 0)} for y in range(int(first), int(last) + 1)]
+    elif unit == "month":
+        y, m = map(int, first.split("-")); ly, lm = map(int, last.split("-"))
+        while (y, m) <= (ly, lm):
+            k = f"{y:04d}-{m:02d}"
+            out.append({"k": k, "c": got.get(k, 0)})
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    else:
+        d, ld = date.fromisoformat(first), date.fromisoformat(last)
+        while d <= ld:
+            k = d.isoformat()
+            out.append({"k": k, "c": got.get(k, 0)})
+            d += timedelta(days=1)
+    return {"unit": unit, "items": out}
+
+
+def api_heatmap(q):
+    year = ints(q, "year")
+    c = conn()
+    w, a = where_clause(q)
+    cond = f"strftime('%Y', ts + {TZ_OFFSET}, 'unixepoch') = ?"
+    if year is not None:
+        w = (w + " AND " + cond) if w else (" WHERE " + cond)
+        a = a + [str(year)]
+    rows = c.execute(f"SELECT date(ts + {TZ_OFFSET}, 'unixepoch') d, COUNT(*) n FROM scrobbles s{w} GROUP BY d", a)
+    return {"days": {r[0]: r[1] for r in rows}}
+
+
+def api_dist(q):
+    w, a = where_clause(q)
+    c = conn()
+    hours = [0] * 24
+    for h, n in c.execute(f"SELECT CAST(strftime('%H', ts + {TZ_OFFSET}, 'unixepoch') AS INT), COUNT(*) "
+                          f"FROM scrobbles s{w} GROUP BY 1", a):
+        hours[h] = n
+    wd = [0] * 7  # Monday = 0
+    for d, n in c.execute(f"SELECT (CAST(strftime('%w', ts + {TZ_OFFSET}, 'unixepoch') AS INT) + 6) % 7, COUNT(*) "
+                          f"FROM scrobbles s{w} GROUP BY 1", a):
+        wd[d] = n
+    return {"hours": hours, "weekdays": wd}
+
+
+def api_years(q):
+    c = conn()
+    rows = c.execute(
+        f"SELECT strftime('%Y', ts + {TZ_OFFSET}, 'unixepoch') y, COUNT(*) n, COUNT(DISTINCT artist_id) ar, "
+        f"COUNT(DISTINCT track_id) tr, MIN(ts) f, MAX(ts) l FROM scrobbles GROUP BY y ORDER BY y").fetchall()
+    out = []
+    for r in rows:
+        top = c.execute(
+            f"SELECT a.id, a.name, COUNT(*) n FROM scrobbles s JOIN artists a ON a.id = s.artist_id "
+            f"WHERE strftime('%Y', s.ts + {TZ_OFFSET}, 'unixepoch') = ? GROUP BY a.id ORDER BY n DESC LIMIT 1",
+            (r["y"],)).fetchone()
+        out.append({"year": int(r["y"]), "scrobbles": r["n"], "artists": r["ar"], "tracks": r["tr"],
+                    "first_ts": r["f"], "last_ts": r["l"],
+                    "top_artist": {"id": top["id"], "name": top["name"], "count": top["n"]} if top else None})
+    return {"items": out}
+
+
+def entity_basics(c, kind, eid):
+    col = {"artist": "artist_id", "album": "album_id", "track": "track_id"}[kind]
+    return c.execute(f"SELECT COUNT(*) n, MIN(ts) f, MAX(ts) l FROM scrobbles WHERE {col} = ?", (eid,)).fetchone()
+
+
+def api_artist(eid):
+    c = conn()
+    a = c.execute("SELECT id, name FROM artists WHERE id = ?", (eid,)).fetchone()
+    if not a:
+        return {"error": "not found"}, 404
+    r = entity_basics(c, "artist", eid)
+    rank = c.execute("SELECT COUNT(*) + 1 FROM (SELECT COUNT(*) n FROM scrobbles GROUP BY artist_id) "
+                     "WHERE n > ?", (r["n"],)).fetchone()[0]
+    tracks = [dict(x) for x in c.execute(
+        "SELECT t.id, t.name, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+        "WHERE s.artist_id = ? GROUP BY t.id ORDER BY c DESC, t.name LIMIT 25", (eid,))]
+    albums = [dict(x) for x in c.execute(
+        "SELECT al.id, al.name, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
+        "WHERE s.artist_id = ? GROUP BY al.id ORDER BY c DESC, al.name LIMIT 24", (eid,))]
+    ut = c.execute("SELECT COUNT(DISTINCT track_id) FROM scrobbles WHERE artist_id = ?", (eid,)).fetchone()[0]
+    return {"id": a["id"], "name": a["name"], "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
+            "rank": rank, "unique_tracks": ut, "top_tracks": tracks, "albums": albums,
+            "listened": listened(c, " WHERE s.artist_id = ?", [eid]), "mb": mb.info("artist", eid)}
+
+
+def api_album(eid):
+    c = conn()
+    a = c.execute("SELECT al.id, al.name, ar.id artist_id, ar.name artist FROM albums al "
+                  "JOIN artists ar ON ar.id = al.artist_id WHERE al.id = ?", (eid,)).fetchone()
+    if not a:
+        return {"error": "not found"}, 404
+    r = entity_basics(c, "album", eid)
+    rank = c.execute("SELECT COUNT(*) + 1 FROM (SELECT COUNT(*) n FROM scrobbles WHERE album_id IS NOT NULL "
+                     "GROUP BY album_id) WHERE n > ?", (r["n"],)).fetchone()[0]
+    tracks = [dict(x) for x in c.execute(
+        "SELECT t.id, t.name, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+        "WHERE s.album_id = ? GROUP BY t.id ORDER BY c DESC, t.name", (eid,))]
+    return {**dict(a), "total": r["n"], "first_ts": r["f"], "last_ts": r["l"], "rank": rank, "tracks": tracks,
+            "listened": listened(c, " WHERE s.album_id = ?", [eid]), "mb": mb.info("album", eid)}
+
+
+def api_track(eid):
+    c = conn()
+    a = c.execute("SELECT t.id, t.name, ar.id artist_id, ar.name artist FROM tracks t "
+                  "JOIN artists ar ON ar.id = t.artist_id WHERE t.id = ?", (eid,)).fetchone()
+    if not a:
+        return {"error": "not found"}, 404
+    r = entity_basics(c, "track", eid)
+    rank = c.execute("SELECT COUNT(*) + 1 FROM (SELECT COUNT(*) n FROM scrobbles GROUP BY track_id) "
+                     "WHERE n > ?", (r["n"],)).fetchone()[0]
+    albums = [dict(x) for x in c.execute(
+        "SELECT al.id, al.name, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
+        "WHERE s.track_id = ? GROUP BY al.id ORDER BY c DESC", (eid,))]
+    return {**dict(a), "total": r["n"], "first_ts": r["f"], "last_ts": r["l"], "rank": rank, "albums": albums,
+            "listened": listened(c, " WHERE s.track_id = ?", [eid]), "mb": mb.info("track", eid)}
+
+
+def api_search(q):
+    s = strv(q, "q")
+    if len(s) < 2:
+        return {"artists": [], "albums": [], "tracks": []}
+    p = like(s)
+    c = conn()
+    artists = [dict(x) for x in c.execute(
+        "SELECT a.id, a.name, COUNT(*) c FROM scrobbles s JOIN artists a ON a.id = s.artist_id "
+        "WHERE a.key LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY c DESC LIMIT 5", (p,))]
+    albums = [dict(x) for x in c.execute(
+        "SELECT al.id, al.name, ar.name artist, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
+        "JOIN artists ar ON ar.id = al.artist_id WHERE al.key LIKE ? ESCAPE '\\' GROUP BY al.id "
+        "ORDER BY c DESC LIMIT 5", (p,))]
+    tracks = [dict(x) for x in c.execute(
+        "SELECT t.id, t.name, ar.name artist, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+        "JOIN artists ar ON ar.id = t.artist_id WHERE t.key LIKE ? ESCAPE '\\' GROUP BY t.id "
+        "ORDER BY c DESC LIMIT 5", (p,))]
+    return {"artists": artists, "albums": albums, "tracks": tracks}
+
+
+# ---------------------------------------------------------------- images (Deezer, cached on disk)
+UA = {"User-Agent": "FoundFM/0.1 (local personal viewer)"}
+
+
+def _fetch_json(url):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def _same(a, b, loose=False):
+    n = lambda s: re.sub(r"[^\w]+", "", (s or "").casefold())
+    if n(a) == n(b):
+        return bool(n(a))
+    return bool(loose and n(a) and n(b) and (n(a) in n(b) or n(b) in n(a)))
+
+
+import queue
+
+_jobs = queue.Queue()
+_queued = set()
+
+
+def _caa_urls(eid):
+    """Cover Art Archive URLs for an album, exact by MusicBrainz id: the release itself, then its release group."""
+    c = conn()
+    r = c.execute("SELECT mbid FROM albums WHERE id = ?", (eid,)).fetchone()
+    c.close()
+    mbids, groups = [], []
+    if r and r["mbid"]:
+        mbids.append(r["mbid"])
+    used, data = mb._blob("album", eid)
+    if used and used not in mbids:
+        mbids.append(used)
+    rg = ((data or {}).get("release-group") or {}).get("id")
+    if rg:
+        groups.append(rg)
+    return ([f"https://coverartarchive.org/release/{m}/front-500" for m in mbids] +
+            [f"https://coverartarchive.org/release-group/{g}/front-500" for g in groups])
+
+
+def _download(url):
+    """-> image bytes, or None when the archive has no cover (404)."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=20) as r:
+            body = r.read()
+            return body if len(body) > 1000 and r.headers.get_content_type().startswith("image/") else None
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 400):
+            return None
+        raise
+
+
+def _fetch_image(kind, eid):
+    """Worker: albums try Cover Art Archive (exact MusicBrainz ids) first, then Deezer. Caches the image,
+    or a .miss marker that records which sources were tried (so a later MBID can trigger a retry)."""
+    path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
+    tried = ["deezer"]
+    if kind == "album":
+        tried.append("caa")
+        for u in _caa_urls(eid):
+            body = _download(u)
+            time.sleep(0.3)
+            if body:
+                path.write_bytes(body)
+                return
+    c = conn()
+    url = None
+    if kind == "artist":
+        a = c.execute("SELECT name FROM artists WHERE id = ?", (eid,)).fetchone()
+        if a:
+            d = _fetch_json("https://api.deezer.com/search/artist?limit=3&q=" + urllib.parse.quote(a["name"]))
+            for it in d.get("data", []):
+                if _same(it.get("name"), a["name"]) and "/images/artist//" not in it.get("picture_big", ""):
+                    url = it.get("picture_big"); break
+    else:
+        a = c.execute("SELECT al.name, ar.name artist FROM albums al JOIN artists ar ON ar.id = al.artist_id "
+                      "WHERE al.id = ?", (eid,)).fetchone()
+        if a:
+            plain = re.sub(r"\s*[\(\[][^)\]]*[\)\]]\s*", " ", a["name"]).strip() or a["name"]
+            for title in dict.fromkeys([a["name"], plain]):
+                d = _fetch_json("https://api.deezer.com/search/album?limit=5&q=" +
+                                urllib.parse.quote(f'artist:"{a["artist"]}" album:"{title}"'))
+                for it in d.get("data", []):
+                    if _same(it.get("title"), a["name"], loose=True) and _same(it.get("artist", {}).get("name"), a["artist"]):
+                        url = it.get("cover_big"); break
+                if url:
+                    break
+    c.close()
+    if url:
+        req = urllib.request.Request(url, headers=UA)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            path.write_bytes(r.read())
+    else:
+        miss.write_bytes(",".join(tried).encode())
+
+
+def _worker():
+    while True:
+        kind, eid = _jobs.get()
+        try:
+            _fetch_image(kind, eid)
+        except Exception:
+            pass  # network hiccup: not cached, next request enqueues again
+        finally:
+            _queued.discard((kind, eid))
+            time.sleep(0.15)  # stay polite to the Deezer API
+
+
+def _state(kind, eid):
+    custom = admin.custom_path(kind, eid) if kind in ("artist", "album") else None
+    if custom:
+        return "ok", custom
+    path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
+    if path.exists():
+        return "ok", path
+    if miss.exists():
+        # a miss from before Cover Art Archive was tried is worth one more go once the album has a MusicBrainz id
+        if not (kind == "album" and b"caa" not in miss.read_bytes() and _caa_urls(eid)):
+            return "miss", None
+    if (kind, eid) not in _queued:
+        _queued.add((kind, eid))
+        _jobs.put((kind, eid))
+    return "pending", None
+
+
+def image_for(kind, eid):
+    """-> (state, path). state: ok | pending | miss. Tracks borrow their top album, then the artist."""
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    chain = [(kind, eid)]
+    if kind == "track":
+        c = conn()
+        r = c.execute("SELECT album_id FROM scrobbles WHERE track_id = ? AND album_id IS NOT NULL "
+                      "GROUP BY album_id ORDER BY COUNT(*) DESC LIMIT 1", (eid,)).fetchone()
+        t = c.execute("SELECT artist_id FROM tracks WHERE id = ?", (eid,)).fetchone()
+        c.close()
+        chain = ([("album", r[0])] if r else []) + ([("artist", t[0])] if t else [])
+    for k, i in chain:
+        st, p = _state(k, i)
+        if st != "miss":
+            return st, p
+    return "miss", None
+
+
+# ---------------------------------------------------------------- HTTP
+ROUTES = {
+    "/api/summary": api_summary, "/api/period": api_period, "/api/top": api_top,
+    "/api/scrobbles": api_scrobbles, "/api/timeline": api_timeline, "/api/heatmap": api_heatmap,
+    "/api/dist": api_dist, "/api/years": api_years, "/api/search": api_search, "/api/mb": api_mb, "/api/genres": api_genres,
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "FoundFM/0.1"
+
+    def log_message(self, fmt, *args):
+        if "--verbose" in sys.argv:
+            super().log_message(fmt, *args)
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path, cache="no-cache"):
+        data = path.read_bytes()
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ---- admin (edit mode): reads are host-checked, writes also need the local token
+    def _host_ok(self):
+        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            self.send_json({"error": "forbidden host"}, 403)
+            return False
+        return True
+
+    def admin_get(self, p, q):
+        if not self._host_ok():
+            return
+        flat = {k: v[0] for k, v in q.items()}
+        c = conn()
+        try:
+            if p == "/api/admin/token":
+                res = {"token": edits.token()}
+            elif p == "/api/admin/no-album":
+                res = admin.no_album(c, flat)
+            elif p == "/api/admin/duplicates":
+                res = admin.duplicates(c, flat.get("kind", "artist"))
+            elif p == "/api/admin/mb-missing":
+                res = admin.mb_missing(c, flat)
+            elif p == "/api/admin/pick":
+                res = admin.pick(c, flat)
+            elif p == "/api/admin/history":
+                res = admin.history()
+            else:
+                res = ({"error": "not found"}, 404)
+        except admin.Bad as e:
+            res = ({"error": str(e)}, 400)
+        finally:
+            c.close()
+        return self.send_json(*res) if isinstance(res, tuple) else self.send_json(res)
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        try:
+            if not u.path.startswith("/api/admin/") or not self._host_ok():
+                return self.send_json({"error": "not found"}, 404) if not u.path.startswith("/api/admin/") else None
+            if self.headers.get("X-Admin-Token") != edits.token():
+                return self.send_json({"error": "missing or wrong admin token"}, 403)
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > admin.MAX_IMAGE + 4096:
+                return self.send_json({"error": "request too large"}, 413)
+            raw = self.rfile.read(n)
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0]
+            body = json.loads(raw or b"{}") if ctype == "application/json" or not ctype.startswith("image/") else None
+            p = u.path
+            if p == "/api/admin/ops":
+                c = conn()
+                try:
+                    ops = admin.to_ops(c, body.get("ops", []))
+                finally:
+                    c.close()
+                ids = edits.add(ops)
+                stats = edits.rebuild()
+                status = {i: stats["op_status"].get(i) for i in ids}
+                return self.send_json({"ok": True, "ids": ids, "status": status, "seconds": stats["seconds"]})
+            if p == "/api/admin/undo":
+                if not edits.set_undone(int(body["id"]), bool(body.get("undone", True))):
+                    return self.send_json({"error": "operation not found"}, 404)
+                stats = edits.rebuild()
+                return self.send_json({"ok": True, "status": stats["op_status"].get(int(body["id"])), "seconds": stats["seconds"]})
+            if p == "/api/admin/dismiss":
+                edits.dismiss(body["kind"], body["gkey"])
+                return self.send_json({"ok": True})
+            if p == "/api/admin/image":
+                data = admin.download_image(body["url"]) if body is not None else raw
+                admin.save_image(q.get("kind", ""), int(q["id"]), data)
+                return self.send_json({"ok": True})
+            if p == "/api/admin/image-reset":
+                admin.reset_image(body["kind"], int(body["id"]))
+                return self.send_json({"ok": True})
+            return self.send_json({"error": "not found"}, 404)
+        except admin.Bad as e:
+            self.send_json({"error": str(e)}, 400)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        p = u.path
+        try:
+            if p.startswith("/api/admin/"):
+                return self.admin_get(p, q)
+            if p in ROUTES:
+                res = ROUTES[p](q)
+            elif (m := re.fullmatch(r"/api/(artist|album|track)/(\d+)", p)):
+                res = {"artist": api_artist, "album": api_album, "track": api_track}[m[1]](int(m[2]))
+            elif (m := re.fullmatch(r"/img/(artist|album|track)/(\d+)", p)):
+                st, img = image_for(m[1], int(m[2]))
+                if st == "ok":
+                    return self.send_file(img, "no-cache" if "custom" in img.parts else "public, max-age=86400")
+                return self.send_json({"state": st}, 202 if st == "pending" else 404)
+            elif p.startswith("/api/"):
+                res = ({"error": "not found"}, 404)
+            else:
+                f = (STATIC / ("index.html" if p in ("/", "") else p.lstrip("/"))).resolve()
+                if STATIC.resolve() in f.parents and f.is_file():
+                    return self.send_file(f)
+                return self.send_file(STATIC / "index.html")  # SPA fallback
+            if isinstance(res, tuple):
+                return self.send_json(*res)
+            return self.send_json(res)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # keep the service alive, surface the error to the UI
+            self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+
+def main():
+    if not dbmod.DB_PATH.exists():
+        if not dbmod.DEFAULT_CSV.exists():
+            raise SystemExit(f"No Last.fm export found. Put recenttracks-<name>.csv in {dbmod.ROOT} (see README).")
+        print("building library...", dbmod.build(ops=edits.active()), flush=True)
+    mb.init_db()
+    edits.token()
+    if os.environ.get("FOUNDFM_NO_MB"):  # a test instance must never add a second MusicBrainz caller
+        pass
+    elif mb.CONTACT:
+        mb.start()
+    else:
+        print("MusicBrainz lookups are off: set `contact` in data/config.json (see README).", flush=True)
+    threading.Thread(target=_worker, daemon=True).start()
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"FoundFM on http://{HOST}:{PORT}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

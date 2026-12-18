@@ -1,0 +1,326 @@
+"""FoundFM: harvest everything MusicBrainz knows about our artists, albums (releases) and tracks (recordings).
+
+HARD RULE: at most ONE request per second to musicbrainz.org (we keep >= 1.1 s between request starts, one
+worker thread, all requests go through `_get`). Work is resumable and runs most-played first.
+Raw API answers are stored (zlib-compressed JSON) in data/mb.db, so nothing the API returns is thrown away.
+"""
+import collections
+import json
+import re
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+
+import config
+import db as dbmod
+
+MB_DB = dbmod.DATA / "mb.db"
+BASE = "https://musicbrainz.org/ws/2"
+MIN_INTERVAL = 1.1   # seconds between request starts (limit is 1/s)
+CONTACT = config.CFG["contact"]   # MusicBrainz requires a contact in the User-Agent, so no contact = no lookups
+UA = f"FoundFM/0.1 ( {CONTACT} )"
+
+PATH = {"artist": "artist", "album": "release", "track": "recording"}
+# everything useful the lookup endpoint can add (sub-queries are capped at 25 items by MusicBrainz)
+INC = {
+    "artist": "aliases tags genres ratings url-rels",
+    "album": "recordings artist-credits labels release-groups genres tags url-rels",
+    "track": "artist-credits releases isrcs tags genres ratings url-rels work-rels artist-rels",
+}
+
+STATE = {"running": False, "current": None, "last_error": None, "requests": 0, "started": None,
+         "backoff_until": 0, "processed": 0, "max_per_sec": 0, "total_jobs": 0}
+_last_start = [0.0]
+_recent = collections.deque(maxlen=12)
+
+
+def init_db():
+    dbmod.DATA.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(MB_DB)
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms INTEGER,
+            status TEXT NOT NULL, mbid TEXT, checked_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS mb_raw (kind TEXT NOT NULL, local_id INTEGER NOT NULL, mbid TEXT,
+            status TEXT NOT NULL, data BLOB, checked_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+        CREATE TABLE IF NOT EXISTS mb_genre (kind TEXT NOT NULL, local_id INTEGER NOT NULL, name TEXT NOT NULL,
+            votes INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS ix_genre_ent ON mb_genre(kind, local_id);
+        CREATE INDEX IF NOT EXISTS ix_genre_name ON mb_genre(name);
+    """)
+    c.commit()
+    c.close()
+
+
+# ---------------------------------------------------------------- the one and only HTTP door
+def _get(path, params):
+    """One rate-limited GET. -> parsed JSON, or None for 404. Retries 429/503 with back-off, raises on the rest."""
+    url = f"{BASE}/{path}?" + urllib.parse.urlencode({**params, "fmt": "json"})
+    while True:
+        wait = STATE["backoff_until"] - time.time()
+        if wait > 0:
+            time.sleep(min(wait, 10))
+            continue
+        gap = _last_start[0] + MIN_INTERVAL - time.monotonic()
+        if gap > 0:
+            time.sleep(gap)
+        _last_start[0] = now = time.monotonic()
+        STATE["requests"] += 1
+        _recent.append(now)
+        # evidence for the 1 req/s rule: the most requests we ever started inside any 1-second window
+        STATE["max_per_sec"] = max(STATE["max_per_sec"], sum(1 for t in _recent if now - t < 1.0))
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code in (429, 503):
+                delay = max(int(e.headers.get("Retry-After") or 0), 60 if e.code == 429 else 5)
+                STATE["busy"] = STATE.get("busy", 0) + 1
+                STATE["backoff_until"] = time.time() + delay
+                STATE["last_error"] = f"HTTP {e.code} (server busy), waiting {delay}s"
+                continue
+            raise
+
+
+# ---------------------------------------------------------------- lookup logic
+def _lucene(s):
+    return re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", s)
+
+
+def _norm(s):
+    return re.sub(r"[^\w]+", "", (s or "").casefold())
+
+
+def _search(kind, name, artist):
+    """-> best matching MBID or None."""
+    if kind == "artist":
+        d = _get("artist", {"query": f'artist:"{_lucene(name)}"', "limit": 5})
+        for it in (d or {}).get("artists", []):
+            if it.get("score", 0) >= 95 and _norm(it.get("name")) == _norm(name):
+                return it["id"]
+    elif kind == "album":
+        d = _get("release", {"query": f'release:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 5})
+        for it in (d or {}).get("releases", []):
+            if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
+                return it["id"]
+    else:
+        d = _get("recording", {"query": f'recording:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 5})
+        best = None
+        for it in (d or {}).get("recordings", []):
+            if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
+                if it.get("length"):
+                    return it["id"]
+                best = best or it["id"]
+        return best
+    return None
+
+
+def fetch(kind, name, artist, mbid):
+    """-> (mbid_used, data or None). Direct lookup by the Last.fm MBID first, else search then lookup."""
+    inc = {"inc": INC[kind]}
+    if mbid:
+        d = _get(f"{PATH[kind]}/{mbid}", inc)
+        if d is not None:
+            return mbid, d
+    found = _search(kind, name, artist)
+    if found:
+        d = _get(f"{PATH[kind]}/{found}", inc)
+        if d is not None:
+            return found, d
+    return None, None
+
+
+# ---------------------------------------------------------------- storing + derived tables
+def _genres(d):
+    out = {}
+    for g in d.get("genres", []) or []:
+        out[g["name"]] = max(out.get(g["name"], 0), g.get("count", 0))
+    for g in ((d.get("release-group") or {}).get("genres", []) or []):
+        out[g["name"]] = max(out.get(g["name"], 0), g.get("count", 0))
+    return out
+
+
+def _upsert_len(out, tid, length, mbid):
+    cur = out.execute("SELECT status FROM track_len WHERE track_id = ?", (tid,)).fetchone()
+    if length:
+        out.execute("INSERT OR REPLACE INTO track_len VALUES (?,?,?,?,?)", (tid, length, "ok", mbid, int(time.time())))
+    elif cur is None:
+        out.execute("INSERT INTO track_len VALUES (?,?,?,?,?)", (tid, None, "none", mbid, int(time.time())))
+
+
+def store(out, kind, lid, mbid, data):
+    now = int(time.time())
+    blob = zlib.compress(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 6) if data else None
+    out.execute("INSERT OR REPLACE INTO mb_raw VALUES (?,?,?,?,?,?)",
+                (kind, lid, mbid, "ok" if data else "none", blob, now))
+    out.execute("DELETE FROM mb_genre WHERE kind = ? AND local_id = ?", (kind, lid))
+    if not data:
+        if kind == "track":
+            _upsert_len(out, lid, None, None)
+        out.commit()
+        return
+    for name, votes in _genres(data).items():
+        out.execute("INSERT INTO mb_genre VALUES (?,?,?,?)", (kind, lid, name, votes))
+    if kind == "track":
+        _upsert_len(out, lid, data.get("length"), mbid)
+    elif kind == "album":
+        # one release lookup carries the whole tracklist with lengths: fill the lengths of our tracks from it
+        main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+        ours = main.execute("SELECT DISTINCT t.id, t.name, t.mbid FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+                            "WHERE s.album_id = ?", (lid,)).fetchall()
+        main.close()
+        by_name = {_norm(n): i for i, n, m in ours}
+        by_mbid = {m: i for i, n, m in ours if m}
+        for medium in data.get("media", []) or []:
+            for t in medium.get("tracks", []) or []:
+                rec = t.get("recording") or {}
+                tid = by_mbid.get(rec.get("id")) or by_name.get(_norm(t.get("title")))
+                length = t.get("length") or rec.get("length")
+                if tid and length:
+                    _upsert_len(out, tid, length, rec.get("id"))
+    out.commit()
+
+
+def _jobs():
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    jobs = []
+    for i, n, m, c in main.execute("SELECT a.id, a.name, a.mbid, COUNT(*) FROM scrobbles s JOIN artists a "
+                                   "ON a.id = s.artist_id GROUP BY a.id"):
+        jobs.append((c, 0, "artist", i, n, "", m))
+    for i, n, ar, m, c in main.execute("SELECT al.id, al.name, ar.name, al.mbid, COUNT(*) FROM scrobbles s "
+                                       "JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id "
+                                       "GROUP BY al.id"):
+        jobs.append((c, 1, "album", i, n, ar, m))
+    for i, n, ar, m, c in main.execute("SELECT t.id, t.name, ar.name, t.mbid, COUNT(*) FROM scrobbles s "
+                                       "JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = t.artist_id "
+                                       "GROUP BY t.id"):
+        jobs.append((c, 2, "track", i, n, ar, m))
+    main.close()
+    jobs.sort(key=lambda j: (-j[0], j[1], j[3]))
+    return jobs
+
+
+def worker():
+    init_db()
+    out = sqlite3.connect(MB_DB, timeout=10)
+    done = set(out.execute("SELECT kind, local_id FROM mb_raw"))
+    jobs = _jobs()
+    STATE.update(running=True, started=time.time(), total_jobs=len(jobs))
+    for _c, _o, kind, lid, name, artist, mbid in jobs:
+        if (kind, lid) in done:
+            continue
+        STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
+        try:
+            used, data = fetch(kind, name, artist, mbid or None)
+            store(out, kind, lid, used, data)
+            STATE["processed"] += 1
+        except Exception as e:  # not cached; picked up again on the next start
+            STATE["last_error"] = f"{type(e).__name__}: {e}"
+            time.sleep(5)
+    STATE.update(running=False, current=None)
+
+
+def start():
+    threading.Thread(target=worker, daemon=True, name="musicbrainz").start()
+
+
+# ---------------------------------------------------------------- read side
+def status():
+    init_db()
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    tot = {"artist": main.execute("SELECT COUNT(DISTINCT artist_id) FROM scrobbles").fetchone()[0],
+           "album": main.execute("SELECT COUNT(DISTINCT album_id) FROM scrobbles WHERE album_id IS NOT NULL").fetchone()[0],
+           "track": main.execute("SELECT COUNT(DISTINCT track_id) FROM scrobbles").fetchone()[0]}
+    main.close()
+    c = sqlite3.connect(MB_DB)
+    rows = c.execute("SELECT kind, status, COUNT(*) FROM mb_raw GROUP BY kind, status").fetchall()
+    ln = c.execute("SELECT COALESCE(SUM(status='ok'),0), COUNT(*) FROM track_len").fetchone()
+    c.close()
+    kinds = {k: {"total": tot[k], "found": 0, "not_found": 0} for k in tot}
+    for k, s, n in rows:
+        kinds[k]["found" if s == "ok" else "not_found"] += n
+    done = sum(v["found"] + v["not_found"] for v in kinds.values())
+    total = sum(tot.values())
+    return {"kinds": kinds, "done": done, "total": total, "running": STATE["running"], "current": STATE["current"],
+            "last_error": STATE["last_error"], "requests": STATE["requests"], "busy_responses": STATE.get("busy", 0), "max_requests_in_1s": STATE["max_per_sec"],
+            "tracks_with_length": ln[0], "enabled": bool(CONTACT),
+            "eta_hours": _eta(total - done),
+            "min_interval_s": MIN_INTERVAL}
+
+
+def _eta(remaining):
+    """Measured: jobs finished per second since start (includes 503 back-offs), not a theoretical rate."""
+    if not STATE["running"] or STATE["processed"] < 10 or not STATE["started"]:
+        return None
+    rate = STATE["processed"] / max(time.time() - STATE["started"], 1)
+    return round(remaining / rate / 3600, 1)
+
+
+def _blob(kind, lid):
+    c = sqlite3.connect(f"file:{MB_DB.as_posix()}?mode=ro", uri=True)
+    r = c.execute("SELECT mbid, data FROM mb_raw WHERE kind = ? AND local_id = ? AND status = 'ok'", (kind, lid)).fetchone()
+    c.close()
+    if not r or not r[1]:
+        return None, None
+    return r[0], json.loads(zlib.decompress(r[1]))
+
+
+def _links(d):
+    out = []
+    for rel in d.get("relations", []) or []:
+        u = (rel.get("url") or {}).get("resource")
+        if u:
+            out.append({"type": rel.get("type"), "url": u})
+    return out
+
+
+def _top(items, n):
+    return [x["name"] for x in sorted(items or [], key=lambda x: -x.get("count", 0))[:n]]
+
+
+def info(kind, lid):
+    """Compact, display-ready subset of what MusicBrainz returned (the full answer stays in mb.db)."""
+    mbid, d = _blob(kind, lid)
+    if not d:
+        return None
+    base = {"mbid": mbid, "url": f"https://musicbrainz.org/{PATH[kind]}/{mbid}",
+            "genres": _top(d.get("genres"), 8), "tags": _top(d.get("tags"), 10), "links": _links(d)[:12],
+            "rating": (d.get("rating") or {}).get("value")}
+    if kind == "artist":
+        ls = d.get("life-span") or {}
+        base.update(type=d.get("type"), gender=d.get("gender"), country=d.get("country"),
+                    area=(d.get("area") or {}).get("name"), begin_area=(d.get("begin-area") or {}).get("name"),
+                    begin=ls.get("begin"), end=ls.get("end"), ended=ls.get("ended"),
+                    disambiguation=d.get("disambiguation"),
+                    aliases=[a["name"] for a in (d.get("aliases") or [])[:8]])
+    elif kind == "album":
+        rg = d.get("release-group") or {}
+        media = d.get("media") or []
+        base.update(date=d.get("date"), country=d.get("country"), status=d.get("status"), barcode=d.get("barcode"),
+                    packaging=d.get("packaging"), disambiguation=d.get("disambiguation"),
+                    labels=[{"name": (li.get("label") or {}).get("name"), "catno": li.get("catalog-number")}
+                            for li in d.get("label-info", []) or [] if li.get("label")],
+                    type=rg.get("primary-type"), secondary=rg.get("secondary-types"),
+                    first_release=rg.get("first-release-date"),
+                    genres=sorted(set(base["genres"]) | set(_top(rg.get("genres"), 8))),
+                    track_count=sum(m.get("track-count", 0) for m in media),
+                    formats=[m.get("format") for m in media if m.get("format")],
+                    tracklist=[{"n": t.get("position"), "title": t.get("title"), "length": t.get("length")}
+                               for m in media for t in (m.get("tracks") or [])])
+    else:
+        rels = d.get("relations") or []
+        base.update(length_ms=d.get("length"), isrcs=d.get("isrcs") or [], first_release=d.get("first-release-date"),
+                    disambiguation=d.get("disambiguation"),
+                    releases=[{"title": r.get("title"), "date": r.get("date"), "country": r.get("country")}
+                              for r in (d.get("releases") or [])[:8]],
+                    release_count=len(d.get("releases") or []),
+                    works=[(r.get("work") or {}).get("title") for r in rels if r.get("work")][:3],
+                    credits=[{"role": r.get("type"), "name": (r.get("artist") or {}).get("name")}
+                             for r in rels if r.get("artist")][:12])
+    return base

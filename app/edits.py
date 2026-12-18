@@ -1,0 +1,101 @@
+"""FoundFM: the edit log. Every manual change is an operation in data/edits.db; the library is rebuilt from
+the untouched CSV with the active operations replayed on top (see db.build). Undo = mark the op undone."""
+import json
+import secrets
+import sqlite3
+import threading
+import time
+
+import db as dbmod
+
+EDITS_DB = dbmod.DATA / "edits.db"
+TOKEN_FILE = dbmod.DATA / "admin.token"
+_lock = threading.Lock()
+
+
+def _c():
+    dbmod.DATA.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(EDITS_DB, timeout=15)
+    c.row_factory = sqlite3.Row
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS ops (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, type TEXT NOT NULL,
+            payload TEXT NOT NULL, label TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0, status TEXT);
+        CREATE TABLE IF NOT EXISTS dismissed (kind TEXT NOT NULL, gkey TEXT NOT NULL, PRIMARY KEY (kind, gkey));
+    """)
+    return c
+
+
+def token():
+    """Secret that writes must carry. Only same-origin JS can read it (GET without CORS + Host check)."""
+    if not TOKEN_FILE.exists():
+        dbmod.DATA.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(secrets.token_hex(16))
+    return TOKEN_FILE.read_text().strip()
+
+
+def add(ops):
+    """ops: [(type, payload dict, label)] -> list of new op ids."""
+    with _lock:
+        c = _c()
+        ids = []
+        for typ, payload, label in ops:
+            cur = c.execute("INSERT INTO ops(ts, type, payload, label) VALUES (?,?,?,?)",
+                            (int(time.time()), typ, json.dumps(payload, ensure_ascii=False), label))
+            ids.append(cur.lastrowid)
+        c.commit()
+        c.close()
+    return ids
+
+
+def active():
+    c = _c()
+    rows = [{"id": r["id"], "type": r["type"], "payload": json.loads(r["payload"])}
+            for r in c.execute("SELECT id, type, payload FROM ops WHERE undone = 0 ORDER BY id")]
+    c.close()
+    return rows
+
+
+def history():
+    c = _c()
+    rows = [{"id": r["id"], "ts": r["ts"], "type": r["type"], "label": r["label"], "undone": bool(r["undone"]),
+             "status": r["status"]} for r in c.execute("SELECT * FROM ops ORDER BY id DESC LIMIT 500")]
+    c.close()
+    return rows
+
+
+def set_undone(op_id, flag):
+    with _lock:
+        c = _c()
+        n = c.execute("UPDATE ops SET undone = ? WHERE id = ?", (1 if flag else 0, op_id)).rowcount
+        c.commit()
+        c.close()
+    return n
+
+
+def dismiss(kind, gkey):
+    c = _c()
+    c.execute("INSERT OR IGNORE INTO dismissed VALUES (?,?)", (kind, gkey))
+    c.commit()
+    c.close()
+
+
+def dismissed(kind):
+    c = _c()
+    out = {r[0] for r in c.execute("SELECT gkey FROM dismissed WHERE kind = ?", (kind,))}
+    c.close()
+    return out
+
+
+_rebuild_lock = threading.Lock()
+
+
+def rebuild():
+    """Rebuild the library from the CSV + active ops and record each op's outcome."""
+    with _rebuild_lock:
+        stats = dbmod.build(dbmod.DEFAULT_CSV, dbmod.DB_PATH, active())
+        c = _c()
+        c.executemany("UPDATE ops SET status = ? WHERE id = ?", [(v, k) for k, v in stats["op_status"].items()])
+        c.execute("UPDATE ops SET status = NULL WHERE undone = 1")
+        c.commit()
+        c.close()
+    return stats

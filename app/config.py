@@ -1,0 +1,50 @@
+"""FoundFM settings. Environment variables win, then data/config.json, then the defaults below.
+
+  csv                    path to the Last.fm export (default: newest recenttracks-*.csv in the project folder)
+  username               shown in the header (default: taken from the CSV file name)
+  timezone               IANA name the browser uses to show times, e.g. "Europe/Berlin" (default UTC)
+  timezone_offset_hours  fixed UTC offset used for per-day / per-hour statistics (default 0)
+  contact                e-mail or URL put in the User-Agent of MusicBrainz requests; required by MusicBrainz.
+                         Without it the MusicBrainz lookups are switched off.
+  port                   default 8790
+"""
+import json
+import os
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ["FOUNDFM_DATA"]) if os.environ.get("FOUNDFM_DATA") else ROOT / "data"
+
+_ENV = {"csv": "FOUNDFM_CSV", "username": "FOUNDFM_USERNAME", "timezone": "FOUNDFM_TZ",
+        "timezone_offset_hours": "FOUNDFM_TZ_OFFSET_HOURS", "contact": "FOUNDFM_CONTACT", "port": "FOUNDFM_PORT"}
+
+
+def _load():
+    cfg = {"timezone": "UTC", "timezone_offset_hours": 0, "contact": None, "port": 8790, "username": None, "csv": None}
+    f = DATA / "config.json"
+    if f.exists():
+        cfg.update(json.loads(f.read_text(encoding="utf-8")))
+    for key, var in _ENV.items():
+        if os.environ.get(var):
+            cfg[key] = os.environ[var]
+    cfg["port"] = int(cfg["port"])
+    cfg["timezone_offset_hours"] = float(cfg["timezone_offset_hours"])
+    return cfg
+
+
+CFG = _load()
+
+
+def csv_path() -> Path:
+    if CFG["csv"]:
+        return Path(CFG["csv"])
+    found = sorted(ROOT.glob("recenttracks-*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return found[0] if found else ROOT / "recenttracks.csv"
+
+
+def username() -> str:
+    if CFG["username"]:
+        return CFG["username"]
+    m = re.match(r"recenttracks-(.+?)(?:-\d{9,})?\.csv$", csv_path().name)
+    return m.group(1) if m else "listener"

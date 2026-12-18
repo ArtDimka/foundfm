@@ -1,0 +1,427 @@
+"""FoundFM admin: turns UI requests (which speak ids) into edit-log operations (which speak keys),
+and builds the clean-up queues (tracks without album, possible duplicates, no MusicBrainz match)."""
+import difflib
+import re
+import shutil
+import time
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+
+import db as dbmod
+import edits
+import mb
+
+IMG_DIR = dbmod.DATA / "img"
+CUSTOM_DIR = IMG_DIR / "custom"
+REPLACED_DIR = CUSTOM_DIR / ".replaced"
+MAX_IMAGE = 12 * 1024 * 1024
+
+
+class Bad(ValueError):
+    """A request the UI should show as an error message (HTTP 400)."""
+
+
+def _alnum(s):
+    return re.sub(r"[^\w]+", "", (s or "").casefold())
+
+
+# ---------------------------------------------------------------- id -> key
+def _artist(c, i):
+    r = c.execute("SELECT id, key, name FROM artists WHERE id = ?", (i,)).fetchone()
+    if not r:
+        raise Bad(f"artist {i} not found")
+    return r
+
+
+def _album(c, i):
+    r = c.execute("SELECT al.id, al.key, al.name, al.artist_id, ar.key akey, ar.name artist FROM albums al "
+                  "JOIN artists ar ON ar.id = al.artist_id WHERE al.id = ?", (i,)).fetchone()
+    if not r:
+        raise Bad(f"album {i} not found")
+    return r
+
+
+def _track(c, i):
+    r = c.execute("SELECT t.id, t.key, t.name, t.artist_id, ar.key akey, ar.name artist FROM tracks t "
+                  "JOIN artists ar ON ar.id = t.artist_id WHERE t.id = ?", (i,)).fetchone()
+    if not r:
+        raise Bad(f"track {i} not found")
+    return r
+
+
+def _clean(name):
+    name = " ".join((name or "").split())
+    if not name:
+        raise Bad("name is empty")
+    if len(name) > 300:
+        raise Bad("name is too long")
+    return name
+
+
+def to_ops(c, requests):
+    """UI requests -> [(type, payload, label)]. Raises Bad on anything invalid."""
+    out = []
+    for r in requests:
+        t = r.get("type")
+        if t == "merge":
+            kind = r.get("kind")
+            f, i = int(r["from"]), int(r["into"])
+            if f == i:
+                raise Bad("can't merge something into itself")
+            if kind == "artist":
+                a, b = _artist(c, f), _artist(c, i)
+                out.append(("merge_artist", {"from": a["key"], "into": b["key"]},
+                            f"Merge artist “{a['name']}” into “{b['name']}”"))
+            elif kind == "album":
+                a, b = _album(c, f), _album(c, i)
+                if a["artist_id"] != b["artist_id"]:
+                    raise Bad("albums must belong to the same artist (merge the artists first)")
+                out.append(("merge_album", {"a": a["akey"], "from": a["key"], "into": b["key"]},
+                            f"Merge album “{a['name']}” into “{b['name']}” ({a['artist']})"))
+            elif kind == "track":
+                a, b = _track(c, f), _track(c, i)
+                if a["artist_id"] != b["artist_id"]:
+                    raise Bad("tracks must belong to the same artist (merge the artists first)")
+                out.append(("merge_track", {"a": a["akey"], "from": a["key"], "into": b["key"]},
+                            f"Merge track “{a['name']}” into “{b['name']}” ({a['artist']})"))
+            else:
+                raise Bad("unknown kind")
+        elif t == "rename":
+            kind, i, name = r.get("kind"), int(r["id"]), _clean(r.get("name"))
+            if kind == "artist":
+                e = _artist(c, i)
+                out.append(("rename", {"kind": "artist", "a": e["key"], "name": name}, f"Rename artist “{e['name']}” to “{name}”"))
+            elif kind == "album":
+                e = _album(c, i)
+                out.append(("rename", {"kind": "album", "a": e["akey"], "k": e["key"], "name": name},
+                            f"Rename album “{e['name']}” to “{name}” ({e['artist']})"))
+            elif kind == "track":
+                e = _track(c, i)
+                out.append(("rename", {"kind": "track", "a": e["akey"], "k": e["key"], "name": name},
+                            f"Rename track “{e['name']}” to “{name}” ({e['artist']})"))
+            else:
+                raise Bad("unknown kind")
+        elif t == "set_album":
+            out.append(_set_album_op(c, r))
+        elif t == "hide":
+            e = _track(c, int(r["track_id"]))
+            ts = r.get("ts")
+            out.append(("hide", {"a": e["akey"], "t": e["key"], "ts": int(ts) if ts is not None else None},
+                        f"Delete {'a scrobble of' if ts is not None else 'all scrobbles of'} “{e['name']}” ({e['artist']})"))
+        elif t == "apply_suggestions":
+            op = _suggestions_op(c)
+            if not op:
+                raise Bad("no suggestions to apply")
+            out.append(op)
+        else:
+            raise Bad("unknown operation")
+    return out
+
+
+def _set_album_op(c, r):
+    tracks = [_track(c, int(i)) for i in r.get("tracks", [])]
+    if not tracks:
+        raise Bad("no tracks selected")
+    if len({t["artist_id"] for t in tracks}) > 1:
+        raise Bad("select tracks of one artist at a time")
+    scope = "all" if r.get("scope") == "all" else "missing"
+    if r.get("album_id") is not None:
+        al = _album(c, int(r["album_id"]))
+        if al["artist_id"] != tracks[0]["artist_id"]:
+            raise Bad("that album belongs to another artist")
+        alk, name = al["key"], al["name"]
+    elif r.get("album_name"):
+        name = _clean(r["album_name"])
+        alk = " ".join(name.split()).casefold()
+    else:
+        alk, name, scope = None, None, "all"
+    items = [{"a": t["akey"], "t": t["key"], "al": alk, "al_name": name} for t in tracks]
+    who = f"{len(tracks)} track{'s' if len(tracks) != 1 else ''} of {tracks[0]['artist']}"
+    label = f"Set album “{name}” for {who}" if name else f"Remove album from {who}"
+    return "set_album", {"items": items, "scope": scope}, label
+
+
+# ---------------------------------------------------------------- queues: tracks without album
+def _best_known_albums(c):
+    """track_id -> (album_id, scrobbles) from the track's own scrobbles that do have an album."""
+    best = {}
+    for tid, al, n in c.execute("SELECT track_id, album_id, COUNT(*) FROM scrobbles WHERE album_id IS NOT NULL "
+                                "GROUP BY track_id, album_id"):
+        if tid not in best or n > best[tid][1]:
+            best[tid] = (al, n)
+    return best
+
+
+_mb_idx_cache = {}   # artist_id -> (expires, {normalised title: album_id})
+
+
+def _mb_album_index(c, artist_id, album_ids):
+    """normalised track title -> album_id, from MusicBrainz tracklists of this artist's albums (cached 2 min)."""
+    hit = _mb_idx_cache.get(artist_id)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    idx = {}
+    for al in album_ids:
+        for t in (mb.info("album", al) or {}).get("tracklist", []):
+            idx.setdefault(_alnum(t.get("title")), al)
+    _mb_idx_cache[artist_id] = (time.time() + 120, idx)
+    return idx
+
+
+def _albums_with_mb(c):
+    """artist_id -> [album ids that already have MusicBrainz data]."""
+    out = defaultdict(list)
+    for al, ar in c.execute("SELECT al.id, al.artist_id FROM albums al JOIN mb.mb_raw r "
+                            "ON r.kind = 'album' AND r.local_id = al.id AND r.status = 'ok'"):
+        out[ar].append(al)
+    return out
+
+
+def _suggestion_rows(c, where="", args=()):
+    rows = c.execute(
+        "SELECT t.id tid, t.name tname, ar.id aid, ar.name artist, SUM(s.album_id IS NULL) n_without, "
+        "SUM(s.album_id IS NOT NULL) n_with FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+        f"JOIN artists ar ON ar.id = s.artist_id{where} GROUP BY t.id HAVING n_without > 0 "
+        "ORDER BY n_without DESC, ar.name COLLATE NOCASE, t.name COLLATE NOCASE", args).fetchall()
+    best = _best_known_albums(c)
+    names = {i: n for i, n in c.execute("SELECT id, name FROM albums")}
+    with_mb, out = _albums_with_mb(c), []
+    for r in rows:
+        sug = None
+        if r["tid"] in best:
+            al, n = best[r["tid"]]
+            sug = {"album_id": al, "album": names.get(al), "source": "other scrobbles of this track", "n": n}
+        else:
+            al = _mb_album_index(c, r["aid"], with_mb[r["aid"]]).get(_alnum(r["tname"])) if r["aid"] in with_mb else None
+            if al:
+                sug = {"album_id": al, "album": names.get(al), "source": "MusicBrainz tracklist", "n": None}
+        out.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
+                    "n_without": r["n_without"], "n_with": r["n_with"], "suggestion": sug})
+    return out
+
+
+def no_album(c, q):
+    artist_id = int(q["artist_id"]) if q.get("artist_id") else None
+    where, args = (" WHERE s.artist_id = ?", (artist_id,)) if artist_id else ("", ())
+    rows = _suggestion_rows(c, where, args)
+    search = (q.get("q") or "").strip().casefold()
+    if search:
+        rows = [r for r in rows if search in r["track"].casefold() or search in r["artist"].casefold()]
+    if q.get("only_suggested") == "1":
+        rows = [r for r in rows if r["suggestion"]]
+    total = len(rows)
+    sug = sum(1 for r in rows if r["suggestion"])
+    off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
+    return {"total": total, "with_suggestion": sug, "scrobbles": sum(r["n_without"] for r in rows),
+            "items": rows[off:off + lim]}
+
+
+def _suggestions_op(c):
+    items, names = [], defaultdict(int)
+    for r in _suggestion_rows(c):
+        s = r["suggestion"]
+        if not s:
+            continue
+        t, al = _track(c, r["track_id"]), _album(c, s["album_id"])
+        if t["artist_id"] != al["artist_id"]:
+            continue
+        items.append({"a": t["akey"], "t": t["key"], "al": al["key"], "al_name": al["name"]})
+        names[t["artist_id"]] += 1
+    if not items:
+        return None
+    return ("set_album", {"items": items, "scope": "missing"},
+            f"Fill missing albums from suggestions: {len(items)} tracks of {len(names)} artists")
+
+
+# ---------------------------------------------------------------- queues: duplicates
+_dup_cache = {}
+
+
+def _feat_stripped(name):
+    return re.sub(r"\s*[\(\[]?\s*(feat\.?|ft\.?|featuring)\b.*$", "", name, flags=re.I)
+
+
+def _similar_groups(items, key_fn, threshold=0.9):
+    """items: [(id, name, ...)]. Group names that are NOT identical after normalisation but very alike."""
+    buckets = defaultdict(list)
+    for it in items:
+        k = key_fn(it[1])
+        if len(k) >= 5:
+            buckets[k[:3]].append((it, k))
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for lst in buckets.values():
+        for i in range(len(lst)):
+            for j in range(i + 1, len(lst)):
+                (a, ka), (b, kb) = lst[i], lst[j]
+                if ka == kb or abs(len(ka) - len(kb)) > 3:
+                    continue
+                sm = difflib.SequenceMatcher(None, ka, kb)
+                if sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold:
+                    parent[find(a[0])] = find(b[0])
+    groups = defaultdict(list)
+    for lst in buckets.values():
+        for it, _ in lst:
+            if it[0] in parent:
+                groups[find(it[0])].append(it)
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def duplicates(c, kind):
+    stamp = dbmod.DB_PATH.stat().st_mtime
+    hit = _dup_cache.get(kind)
+    if hit and hit[0] == stamp:
+        groups = hit[1]
+    else:
+        groups = _compute_duplicates(c, kind)
+        _dup_cache[kind] = (stamp, groups)
+    dismissed = edits.dismissed(kind)
+    return {"groups": [g for g in groups if g["gkey"] not in dismissed][:300]}
+
+
+def _compute_duplicates(c, kind):
+    if kind == "artist":
+        rows = c.execute("SELECT a.id, a.name, COUNT(s.id) n FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
+                         "GROUP BY a.id").fetchall()
+        scopes = [(None, [(r["id"], r["name"], r["n"]) for r in rows])]
+        keyf = _alnum
+    else:
+        table = "albums" if kind == "album" else "tracks"
+        col = "album_id" if kind == "album" else "track_id"
+        rows = c.execute(f"SELECT x.id, x.name, x.artist_id, ar.name artist, COUNT(s.id) n FROM {table} x "
+                         f"JOIN artists ar ON ar.id = x.artist_id JOIN scrobbles s ON s.{col} = x.id GROUP BY x.id").fetchall()
+        by_artist = defaultdict(list)
+        for r in rows:
+            by_artist[(r["artist_id"], r["artist"])].append((r["id"], r["name"], r["n"]))
+        scopes = list(by_artist.items())
+        keyf = (lambda n: _alnum(_feat_stripped(n))) if kind == "track" else _alnum
+    out = []
+    for scope, items in scopes:
+        if len(items) < 2:
+            continue
+        exact = defaultdict(list)
+        for it in items:
+            exact[keyf(it[1])].append(it)
+        for k, g in exact.items():
+            if len(g) > 1 and k:
+                out.append(_group(kind, "same name apart from spaces, case or punctuation", g, scope))
+        for g in _similar_groups(items, keyf):
+            out.append(_group(kind, "very similar names", g, scope))
+    out.sort(key=lambda g: -g["scrobbles"])
+    return out
+
+
+def _group(kind, why, members, scope):
+    members = sorted(members, key=lambda m: -m[2])
+    ids = sorted(m[0] for m in members)
+    return {"kind": kind, "gkey": ",".join(map(str, ids)), "why": why, "artist": scope[1] if scope else None,
+            "artist_id": scope[0] if scope else None, "scrobbles": sum(m[2] for m in members),
+            "members": [{"id": m[0], "name": m[1], "scrobbles": m[2]} for m in members]}
+
+
+# ---------------------------------------------------------------- queues: no MusicBrainz match, pickers
+def mb_missing(c, q):
+    kind = q.get("kind", "artist")
+    limit, offset = min(int(q.get("limit") or 50), 200), int(q.get("offset") or 0)
+    if kind == "artist":
+        sql = ("SELECT a.id, a.name, NULL artist, COUNT(s.id) n FROM mb.mb_raw r JOIN artists a ON a.id = r.local_id "
+               "JOIN scrobbles s ON s.artist_id = a.id WHERE r.kind = 'artist' AND r.status = 'none' GROUP BY a.id")
+    elif kind == "album":
+        sql = ("SELECT al.id, al.name, ar.name artist, COUNT(s.id) n FROM mb.mb_raw r JOIN albums al ON al.id = r.local_id "
+               "JOIN artists ar ON ar.id = al.artist_id JOIN scrobbles s ON s.album_id = al.id "
+               "WHERE r.kind = 'album' AND r.status = 'none' GROUP BY al.id")
+    elif kind == "track":
+        sql = ("SELECT t.id, t.name, ar.name artist, COUNT(s.id) n FROM mb.mb_raw r JOIN tracks t ON t.id = r.local_id "
+               "JOIN artists ar ON ar.id = t.artist_id JOIN scrobbles s ON s.track_id = t.id "
+               "WHERE r.kind = 'track' AND r.status = 'none' GROUP BY t.id")
+    else:
+        raise Bad("unknown kind")
+    total = c.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
+    rows = c.execute(f"{sql} ORDER BY n DESC, name COLLATE NOCASE LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+    return {"kind": kind, "total": total, "items": [dict(r) for r in rows]}
+
+
+def pick(c, q):
+    kind, s = q.get("kind"), (q.get("q") or "").strip().casefold()
+    like = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    if kind == "artist":
+        rows = c.execute("SELECT a.id, a.name, NULL artist, COUNT(s.id) n FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
+                         "WHERE lower(a.name) LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY n DESC LIMIT 15", (like,))
+    elif kind in ("album", "track") and q.get("artist_id"):
+        table, col = ("albums", "album_id") if kind == "album" else ("tracks", "track_id")
+        rows = c.execute(f"SELECT x.id, x.name, NULL artist, COUNT(s.id) n FROM {table} x JOIN scrobbles s ON s.{col} = x.id "
+                         "WHERE x.artist_id = ? AND lower(x.name) LIKE ? ESCAPE '\\' GROUP BY x.id ORDER BY n DESC LIMIT 15",
+                         (int(q["artist_id"]), like))
+    else:
+        raise Bad("bad picker request")
+    return {"items": [dict(r) for r in rows]}
+
+
+# ---------------------------------------------------------------- custom images
+EXT = {b"\xff\xd8\xff": "jpg", b"\x89PNG": "png", b"GIF8": "gif"}
+
+
+def _sniff(body):
+    for magic, ext in EXT.items():
+        if body.startswith(magic):
+            return ext
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def custom_path(kind, eid):
+    for ext in ("jpg", "png", "webp", "gif"):
+        p = CUSTOM_DIR / f"{kind}-{eid}.{ext}"
+        if p.exists():
+            return p
+    return None
+
+
+def _retire_custom(kind, eid):
+    REPLACED_DIR.mkdir(parents=True, exist_ok=True)
+    p = custom_path(kind, eid)
+    while p:
+        shutil.move(str(p), str(REPLACED_DIR / f"{int(time.time())}-{p.name}"))
+        p = custom_path(kind, eid)
+
+
+def save_image(kind, eid, body):
+    if kind not in ("artist", "album"):
+        raise Bad("images can be changed for artists and albums")
+    if len(body) > MAX_IMAGE:
+        raise Bad("image is larger than 12 MB")
+    ext = _sniff(body)
+    if not ext:
+        raise Bad("that file is not a JPEG, PNG, WebP or GIF image")
+    CUSTOM_DIR.mkdir(parents=True, exist_ok=True)
+    _retire_custom(kind, eid)
+    (CUSTOM_DIR / f"{kind}-{eid}.{ext}").write_bytes(body)
+
+
+def reset_image(kind, eid):
+    _retire_custom(kind, eid)
+
+
+def download_image(url):
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ("http", "https") or not u.netloc:
+        raise Bad("the link must start with http:// or https://")
+    req = urllib.request.Request(url, headers={"User-Agent": "FoundFM/0.1 (local personal viewer)"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = r.read(MAX_IMAGE + 1)
+    except Exception as e:
+        raise Bad(f"could not download that link: {e}")
+    return body
+
+
+def history():
+    return {"items": edits.history()}

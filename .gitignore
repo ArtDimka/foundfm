@@ -1,0 +1,16 @@
+# private data: your library, the export, caches, secrets
+data/
+*.csv
+*.crdownload
+*.json.bak
+
+# local-only material
+screenshots/
+koito/
+.probe/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+run.sh
