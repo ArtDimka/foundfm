@@ -1,12 +1,15 @@
 """FoundFM: build the SQLite library from a Last.fm CSV export, replaying the edit log on top.
 
 The CSV is never touched. Edits live in data/edits.db as a log of operations that reference entities by
-stable *keys* (normalised names), not row ids. `build()` loads the CSV, replays the active operations in
-order, then writes foundfm.db. Entity ids come from a persistent map (data/ids.db), so everything keyed by
-id elsewhere (MusicBrainz data, cached images) survives a rebuild, a merge and an undo.
+stable *keys* (normalised names), not row ids. `build()` loads the CSV, adds the Spotify plays (data/spotify.db,
+if any) that are not already in the CSV, replays the active operations in order, then writes foundfm.db. Entity
+ids come from a persistent map (data/ids.db), so everything keyed by id elsewhere (MusicBrainz data, cached
+images) survives a rebuild, a merge and an undo.
 """
+import bisect
 import csv
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -18,8 +21,10 @@ ROOT, DATA = config.ROOT, config.DATA
 DB_PATH = DATA / "foundfm.db"
 IDS_DB = DATA / "ids.db"
 MB_DB = DATA / "mb.db"
+SPOTIFY_DB = DATA / "spotify.db"
 DEFAULT_CSV = config.csv_path()
 SEP = "\x1f"
+SAME_PLAY_SECONDS = 180  # two sources reporting the same artist + track this close together = one play
 
 SCHEMA = """
 CREATE TABLE artists (id INTEGER PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, mbid TEXT);
@@ -30,6 +35,7 @@ CREATE TABLE tracks  (id INTEGER PRIMARY KEY, artist_id INTEGER NOT NULL, name T
 CREATE TABLE scrobbles (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, artist_id INTEGER NOT NULL,
                         album_id INTEGER, track_id INTEGER NOT NULL);
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE sources (scrobble_id INTEGER PRIMARY KEY, source TEXT NOT NULL);
 CREATE INDEX ix_s_ts ON scrobbles(ts);
 CREATE INDEX ix_s_artist ON scrobbles(artist_id, ts);
 CREATE INDEX ix_s_album ON scrobbles(album_id, ts);
@@ -51,12 +57,33 @@ def connect():
 
 # ---------------------------------------------------------------- in-memory library
 class Lib:
-    """rows: [ts, artist_key, album_key|None, track_key] (mutable lists).
+    """rows: [ts, artist_key, album_key|None, track_key, source|None] (mutable lists; source None = the CSV).
     artists: ak -> [name, mbid]; albums: (ak, alk) -> [name, mbid]; tracks: (ak, tk) -> [name, mbid]."""
 
     def __init__(self):
         self.rows, self.artists, self.albums, self.tracks = [], {}, {}, {}
         self.skipped = 0
+
+
+def _add(lib, ts, artist, album, track, source=None, artist_mbid=None, album_mbid=None, track_mbid=None):
+    """Add one scrobble. Names are already whitespace-collapsed; the first spelling of a key wins."""
+    ak, tk = norm(artist), norm(track)
+    a = lib.artists.get(ak)
+    if a is None:
+        lib.artists[ak] = [artist, artist_mbid or None]
+    elif not a[1] and artist_mbid:
+        a[1] = artist_mbid
+    if (ak, tk) not in lib.tracks:
+        lib.tracks[(ak, tk)] = [track, track_mbid or None]
+    alk = None
+    if album:
+        alk = norm(album)
+        al = lib.albums.get((ak, alk))
+        if al is None:
+            lib.albums[(ak, alk)] = [album, album_mbid or None]
+        elif not al[1] and album_mbid:
+            al[1] = album_mbid
+    lib.rows.append([ts, ak, alk, tk, source])
 
 
 def load_csv(csv_path: Path) -> Lib:
@@ -74,24 +101,80 @@ def load_csv(csv_path: Path) -> Lib:
             if not artist or not track:
                 lib.skipped += 1
                 continue
-            ak, tk = norm(artist), norm(track)
-            a = lib.artists.get(ak)
-            if a is None:
-                lib.artists[ak] = [artist, r.get("artist_mbid") or None]
-            elif not a[1] and r.get("artist_mbid"):
-                a[1] = r["artist_mbid"]
-            if (ak, tk) not in lib.tracks:
-                lib.tracks[(ak, tk)] = [track, r.get("track_mbid") or None]
-            alk = None
-            if album:
-                alk = norm(album)
-                al = lib.albums.get((ak, alk))
-                if al is None:
-                    lib.albums[(ak, alk)] = [album, r.get("album_mbid") or None]
-                elif not al[1] and r.get("album_mbid"):
-                    al[1] = r["album_mbid"]
-            lib.rows.append([ts, ak, alk, tk])
+            _add(lib, ts, artist, album, track, None, r.get("artist_mbid"), r.get("album_mbid"), r.get("track_mbid"))
     return lib
+
+
+# ---------------------------------------------------------------- other sources (Spotify)
+_FEAT = re.compile(r"\s*[\(\[]?\s*(feat\.?|ft\.?|featuring)\b.*$", re.I)
+
+
+def play_key(artist, track):
+    """Looser key used only to recognise the same play reported by two sources: letters and digits only,
+    and the track without "feat. ..." (scrobblers spell featured artists differently)."""
+    a = re.sub(r"[^\w]+", "", (artist or "").casefold())
+    t = re.sub(r"[^\w]+", "", _FEAT.sub("", track or "").casefold())
+    return a, t
+
+
+def drop_same_plays(kept, incoming, window=SAME_PLAY_SECONDS):
+    """kept, incoming: [(ts, play_key, item)]. -> the incoming items that are not a play already in `kept`.
+    One to one: each kept play absorbs at most one incoming play, the nearest within `window` seconds, so a
+    short track on repeat (two real plays two minutes apart) is never collapsed into one."""
+    times = {}
+    for ts, k, _ in kept:
+        times.setdefault(k, []).append(ts)
+    for v in times.values():
+        v.sort()
+    used = {}
+    out = []
+    for ts, k, item in sorted(incoming, key=lambda x: x[0]):
+        tl = times.get(k)
+        best = None
+        if tl:
+            u = used.setdefault(k, set())
+            for j in range(bisect.bisect_left(tl, ts - window), bisect.bisect_right(tl, ts + window)):
+                if j not in u and (best is None or abs(tl[j] - ts) < abs(tl[best] - ts)):
+                    best = j
+        if best is None:
+            out.append(item)
+        else:
+            used[k].add(best)
+    return out
+
+
+def load_spotify(path: Path):
+    """Counted Spotify plays as [(ts, artist, album, track, source)], source 'spotify:live' or 'spotify:import'.
+    A play that both the live poll and a history import recorded is kept once (the import's copy)."""
+    if not path.exists():
+        return []
+    c = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    try:
+        rows = c.execute("SELECT ts, artist, album, track, source FROM plays WHERE counted = 1").fetchall()
+    except sqlite3.OperationalError:  # created but never written
+        rows = []
+    finally:
+        c.close()
+    rows = [(ts, " ".join(ar.split()), " ".join((al or "").split()), " ".join(tr.split()), "spotify:" + src)
+            for ts, ar, al, tr, src in rows]
+    rows = [r for r in rows if r[1] and r[3]]
+    imported = [(r[0], play_key(r[1], r[3]), r) for r in rows if r[4] == "spotify:import"]
+    live = [(r[0], play_key(r[1], r[3]), r) for r in rows if r[4] != "spotify:import"]
+    return [x[2] for x in imported] + drop_same_plays(imported, live)
+
+
+def add_spotify(lib: Lib, plays) -> int:
+    """Add the plays the CSV does not already have (same artist + track within SAME_PLAY_SECONDS: the CSV row
+    stays). -> number added."""
+    if not plays:
+        return 0
+    names = {ak: v[0] for ak, v in lib.artists.items()}
+    tnames = {k: v[0] for k, v in lib.tracks.items()}
+    kept = [(r[0], play_key(names[r[1]], tnames[(r[1], r[3])]), None) for r in lib.rows]
+    new = drop_same_plays(kept, [(p[0], play_key(p[1], p[3]), p) for p in plays])
+    for ts, artist, album, track, source in sorted(new, key=lambda p: p[0]):
+        _add(lib, ts, artist, album, track, source)
+    return len(new)
 
 
 # ---------------------------------------------------------------- operations
@@ -281,22 +364,34 @@ def _swap_in(tmp: Path, db_path: Path):
     if not db_path.exists():
         os.replace(tmp, db_path)
         return
+    ensure_schema(db_path)
     c = sqlite3.connect(db_path, timeout=60)
     c.execute("ATTACH DATABASE ? AS new", (str(tmp),))
     with c:
-        for t in ("scrobbles", "tracks", "albums", "artists", "meta"):
+        for t in ("scrobbles", "tracks", "albums", "artists", "meta", "sources"):
             c.execute(f"DELETE FROM main.{t}")
-        for t in ("artists", "albums", "tracks", "scrobbles", "meta"):
+        for t in ("artists", "albums", "tracks", "scrobbles", "meta", "sources"):
             c.execute(f"INSERT INTO main.{t} SELECT * FROM new.{t}")
     c.execute("DETACH DATABASE new")
     c.close()
     tmp.unlink()  # our own scratch build
 
 
+def ensure_schema(db_path: Path = DB_PATH):
+    """Add tables that newer versions expect to a library built by an older one."""
+    if not db_path.exists():
+        return
+    c = sqlite3.connect(db_path, timeout=60)
+    c.execute("CREATE TABLE IF NOT EXISTS sources (scrobble_id INTEGER PRIMARY KEY, source TEXT NOT NULL)")
+    c.commit()
+    c.close()
+
+
 def build(csv_path: Path = DEFAULT_CSV, db_path: Path = DB_PATH, ops: list = None) -> dict:
     DATA.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     lib = load_csv(csv_path)
+    n_spotify = add_spotify(lib, load_spotify(SPOTIFY_DB))
     status = apply_ops(lib, ops or [])
     ids = IdMap()
 
@@ -312,22 +407,27 @@ def build(csv_path: Path = DEFAULT_CSV, db_path: Path = DB_PATH, ops: list = Non
         al_rows.append((ids.get("album", (ak, alk)), ids.get("artist", ak), name, alk, mbid))
     for (ak, tk), (name, mbid) in lib.tracks.items():
         t_rows.append((ids.get("track", (ak, tk)), ids.get("artist", ak), name, tk, mbid))
-    s_rows = [(r[0], ids.get("artist", r[1]), ids.get("album", (r[1], r[2])) if r[2] is not None else None,
-               ids.get("track", (r[1], r[3]))) for r in sorted(lib.rows, key=lambda r: r[0])]
+    ordered = sorted(lib.rows, key=lambda r: r[0])
+    s_rows = [(n, r[0], ids.get("artist", r[1]), ids.get("album", (r[1], r[2])) if r[2] is not None else None,
+               ids.get("track", (r[1], r[3]))) for n, r in enumerate(ordered, 1)]
+    src_rows = [(n, r[4]) for n, r in enumerate(ordered, 1) if r[4]]
     con.executemany("INSERT INTO artists(id,name,key,mbid) VALUES (?,?,?,?)", a_rows)
     con.executemany("INSERT INTO albums(id,artist_id,name,key,mbid) VALUES (?,?,?,?,?)", al_rows)
     con.executemany("INSERT INTO tracks(id,artist_id,name,key,mbid) VALUES (?,?,?,?,?)", t_rows)
-    con.executemany("INSERT INTO scrobbles(ts,artist_id,album_id,track_id) VALUES (?,?,?,?)", s_rows)
-    con.executemany("INSERT INTO meta VALUES (?,?)", [
-        ("source", csv_path.name), ("imported_at", str(int(time.time()))), ("skipped", str(lib.skipped)),
-        ("ops_applied", str(sum(1 for v in status.values() if v.startswith("applied")))),
-    ])
+    con.executemany("INSERT INTO scrobbles(id,ts,artist_id,album_id,track_id) VALUES (?,?,?,?,?)", s_rows)
+    con.executemany("INSERT INTO sources VALUES (?,?)", src_rows)
+    meta = [("source", csv_path.name), ("imported_at", str(int(time.time()))), ("skipped", str(lib.skipped)),
+            ("ops_applied", str(sum(1 for v in status.values() if v.startswith("applied"))))]
+    if src_rows:
+        meta.append(("spotify", str(len(src_rows))))
+    con.executemany("INSERT INTO meta VALUES (?,?)", meta)
     con.commit()
     con.close()
     ids.save()
     _swap_in(tmp, db_path)
     return {"scrobbles": len(s_rows), "artists": len(a_rows), "albums": len(al_rows), "tracks": len(t_rows),
-            "skipped": lib.skipped, "seconds": round(time.time() - t0, 1), "op_status": status}
+            "skipped": lib.skipped, "spotify": n_spotify, "seconds": round(time.time() - t0, 1),
+            "op_status": status}
 
 
 if __name__ == "__main__":
