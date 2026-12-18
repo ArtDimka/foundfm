@@ -1,26 +1,33 @@
 # Architecture
 
 FoundFM is a read-mostly web app over one SQLite library that is **derived data**: it can always be rebuilt from
-the CSV export plus the edit log.
+the CSV export, the Spotify plays and the edit log.
 
 ```
-recenttracks-<user>.csv ──┐
-                          ├─► db.build() ─► data/foundfm.db ─► read API ─► static web app
-data/edits.db (edit log) ─┘        ▲
-data/ids.db (stable ids) ──────────┘
+recenttracks-<user>.csv ───┐
+data/spotify.db (plays) ───┼─► db.build() ─► data/foundfm.db ─► read API ─► static web app
+data/edits.db (edit log) ──┘        ▲
+data/ids.db (stable ids) ───────────┘
 data/mb.db (MusicBrainz answers) ──► attached read-only as `mb`
 data/img/ (artwork cache, custom images)
 ```
 
 ## Build (`app/db.py`)
 
-1. `load_csv` reads the export into memory: rows `[ts, artist_key, album_key|None, track_key]` and the entity
-   tables. A *key* is the name with whitespace collapsed and case folded.
-2. `apply_ops` replays the **active** edit-log operations in order (see below). A broken or stale operation is
+1. `load_csv` reads the export into memory: rows `[ts, artist_key, album_key|None, track_key, source]` and the
+   entity tables. A *key* is the name with whitespace collapsed and case folded. `source` is `None` for the CSV.
+2. `load_spotify` + `add_spotify` add the counted Spotify plays (see below) that are not already there. Two plays
+   are the same when their *play keys* (artist and track with letters and digits only, track without "feat. …")
+   match and they are at most `SAME_PLAY_SECONDS` (180) apart. Matching is one to one and nearest first
+   (`drop_same_plays`), so a track on repeat is never collapsed. Order: import copies beat live copies of the same
+   play, then the CSV beats both. Because this happens before the edit log, every edit applies to Spotify rows too.
+3. `apply_ops` replays the **active** edit-log operations in order (see below). A broken or stale operation is
    skipped with a reason, never fatal.
-3. Entities nobody scrobbles any more are pruned, ids are assigned from `ids.db`, and the result is written to a
-   scratch database.
-4. `_swap_in` copies the scratch content into the live `foundfm.db` in a single transaction. Readers keep working
+4. Entities nobody scrobbles any more are pruned, ids are assigned from `ids.db`, and the result is written to a
+   scratch database. Rows that did not come from the CSV get a line in `sources(scrobble_id, source)`
+   (`spotify:live` or `spotify:import`); without Spotify data that table is empty and the rest is byte-for-byte
+   what it was before.
+5. `_swap_in` copies the scratch content into the live `foundfm.db` in a single transaction. Readers keep working
    and switch to the new data at commit. (Replacing the file would fail on Windows while a request has it open.)
 
 ## Edit log (`app/edits.py`, `app/admin.py`)
@@ -62,6 +69,7 @@ Reads are checked against the `Host` header (DNS-rebinding guard). Writes also n
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
 `POST ops`, `undo`, `dismiss`, `image`, `image-reset`; `GET no-album`, `duplicates`, `mb-missing`, `pick`, `history`.
+The Spotify routes are listed under [Spotify](#spotify-appspotifypy).
 
 Clean-up queues:
 
@@ -86,8 +94,38 @@ filled from release tracklists). Anything not found is stored as `none` so it is
 Never add a second caller (for example another server instance, or tests, against musicbrainz.org): the limit
 is per client. A throwaway test instance must set `FOUNDFM_NO_MB=1`.
 
+## Spotify (`app/spotify.py`)
+
+Raw plays live in `data/spotify.db` and are never rewritten by a rebuild:
+
+- `plays`: `source` (`live` | `import`), `ended_ms` (Spotify's end time), `ts` (start, see below), names, Spotify
+  URIs, `ms_played` (import only), `duration_ms`, `reason_end`, `counted` + `why` (the rule's verdict). Unique on
+  `(source, ended_ms, track_key)`, where `track_key` is the track URI (or the artist + track keys), so storing the
+  same play twice is a no-op.
+- `lengths`: track URI → duration, learned from live polls; used to judge "half the track" on import.
+- `state`: the poll cursor, last poll time, last error.
+
+Login is OAuth Authorization Code with PKCE (S256), so there is no client secret. `connect_url` keeps the verifier in
+memory per `state` (single use, 10 minutes); `GET /api/admin/spotify/callback` exchanges the code and redirects to
+`#/spotify`. Tokens are in `data/spotify.token.json` (mode 0600 where the OS supports it) and are refreshed when they
+expire or when the API answers 401. A refresh answered with `invalid_grant` drops the token (connect again).
+
+The poller is one daemon thread like the MusicBrainz worker: `GET /me/player/recently-played?limit=50&after=<cursor>`,
+up to 5 pages per round, then the cursor (the newest `played_at` in ms) is stored so a restart resumes. A 429 waits
+exactly `Retry-After`; other errors back off 2, 4, 8 … minutes up to an hour and are shown as `last_error`. The
+library is rebuilt only when new plays arrived. `played_at` is the end of the play, so `ts = played_at - duration`.
+
+Import reads Extended streaming history records: skips records without a track name (podcasts, audiobooks) and those
+under 30 s, then counts `ms_played >= 240 s`, `reason_end == "trackdone"`, or `ms_played >= 50 %` of a known length
+(from `lengths` or MusicBrainz `track_len`). `ts = ts_end - ms_played`. Records that do not count are stored with
+`counted = 0` so a later import can count them once a length is known. The verdict is stored, so a rebuild never
+depends on what MusicBrainz knows at that moment.
+
+Admin routes: `GET spotify` (status), `GET spotify/callback`; `POST spotify/connect`, `spotify/disconnect`,
+`spotify/poll`, `spotify/import` (body: the JSON file, up to 64 MB). `FOUNDFM_NO_SPOTIFY=1` turns all requests off.
+
 ## Frontend (`app/static`)
 
 Plain JavaScript, hash routing, no framework or build. `app.js` renders the pages and exposes `window.FFM`;
-`admin.js` adds edit mode and the Clean-up and History pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`). Charts are
+`admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
