@@ -7,6 +7,8 @@
   contact                e-mail or URL put in the User-Agent of MusicBrainz requests; required by MusicBrainz.
                          Without it the MusicBrainz lookups are switched off.
   port                   default 8790
+  spotify_client_id      Client ID of your own Spotify app; turns on Spotify scrobbling (see README)
+  spotify_poll_minutes   how often to ask Spotify for recently played tracks (default 10)
 """
 import json
 import os
@@ -17,11 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ["FOUNDFM_DATA"]) if os.environ.get("FOUNDFM_DATA") else ROOT / "data"
 
 _ENV = {"csv": "FOUNDFM_CSV", "username": "FOUNDFM_USERNAME", "timezone": "FOUNDFM_TZ",
-        "timezone_offset_hours": "FOUNDFM_TZ_OFFSET_HOURS", "contact": "FOUNDFM_CONTACT", "port": "FOUNDFM_PORT"}
+        "timezone_offset_hours": "FOUNDFM_TZ_OFFSET_HOURS", "contact": "FOUNDFM_CONTACT", "port": "FOUNDFM_PORT",
+        "spotify_client_id": "FOUNDFM_SPOTIFY_CLIENT_ID", "spotify_poll_minutes": "FOUNDFM_SPOTIFY_POLL_MINUTES"}
 
 
 def _load():
-    cfg = {"timezone": "UTC", "timezone_offset_hours": 0, "contact": None, "port": 8790, "username": None, "csv": None}
+    cfg = {"timezone": "UTC", "timezone_offset_hours": 0, "contact": None, "port": 8790, "username": None, "csv": None,
+           "spotify_client_id": None, "spotify_poll_minutes": 10}
     f = DATA / "config.json"
     if f.exists():
         cfg.update(json.loads(f.read_text(encoding="utf-8")))
@@ -30,6 +34,7 @@ def _load():
             cfg[key] = os.environ[var]
     cfg["port"] = int(cfg["port"])
     cfg["timezone_offset_hours"] = float(cfg["timezone_offset_hours"])
+    cfg["spotify_poll_minutes"] = max(float(cfg["spotify_poll_minutes"]), 1.0)
     return cfg
 
 
