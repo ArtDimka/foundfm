@@ -310,7 +310,8 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 
 All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
 (names and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
-album names), and itunes.apple.com (artist and track names of tracks without an album). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
+album names, and artist and track names of tracks without an album or after **Refresh data** on a track), and
+itunes.apple.com (artist and track names, in the same cases). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you
 only browse already-cached pages. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.

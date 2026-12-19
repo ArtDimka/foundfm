@@ -11,6 +11,7 @@ data/spotify.db (plays) ───┼─► db.build() ─► data/foundfm.db ─
 data/edits.db (edit log) ──┘        ▲
 data/ids.db (stable ids) ───────────┘
 data/mb.db (MusicBrainz answers) ──► attached read-only as `mb`
+data/ext.db (Deezer / iTunes answers) ──► album suggestions in the clean-up queues
 data/img/ (artwork cache, custom images)
 ```
 
@@ -97,13 +98,22 @@ The Spotify routes are listed under [Spotify](#spotify-appspotifypy).
 Clean-up queues:
 
 - **no-album**: per track, scrobbles with and without album; the suggestion is the track's most common album from
-  its other scrobbles, else a MusicBrainz tracklist of one of the artist's albums that contains the title.
+  its other scrobbles, else a vote between a MusicBrainz tracklist of one of the artist's albums that contains the
+  title, Deezer and iTunes (see [Deezer / iTunes](#deezer--itunes-appextpy)). Only `strong` suggestions go into
+  `apply_suggestions` (**Apply all**).
+- **compilations**: tracks filed under an album whose MusicBrainz release group has the secondary type Compilation.
+  The suggestion is the track's most common non-compilation album, else the earliest ordinary Album (then EP, then
+  Single) among the recording's releases. Applying sends `set_album` with `from_album_id`, so only the scrobbles
+  under the compilation move.
 - **duplicates**: names are compared with letters and digits only (so spaces, case and punctuation vanish; tracks also
   drop "feat. …"); groups of identical normalised names, plus pairs with a similarity of at least 0.9 inside an
   artist (or inside a three-letter bucket for artists). Albums and tracks are also grouped after `_untagged` strips a
   trailing release tag (remaster, deluxe, expanded, anniversary, special edition, bonus track; never remix / live /
   edit / acoustic / instrumental). A member whose scrobbles all came from Spotify (`sources`) moves its group to the
-  top and becomes the preselected `pick`, unless its name carries such a tag. Dismissed groups are remembered.
+  top and becomes the preselected `pick`, unless its name carries such a tag. Dismissed groups are remembered. The UI
+  collects marked groups and sends all their `merge` ops in one `POST ops` (one rebuild, one undo); it refuses to mark
+  two groups that share a member, since merging both at once would chain.
+- **mb-missing**: artists, albums or tracks whose MusicBrainz lookup returned nothing, by play count.
 
 ## MusicBrainz worker (`app/mb.py`)
 
@@ -182,3 +192,7 @@ The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz trackli
 titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
+
+In edit mode the entity header (`entityBar`) ends with the source labels from `GET /api/admin/sources` and the
+**Refresh data** button; while anything is queued the labels poll every 3 s and the page reloads (with a fresh image
+URL) once the refresh is stored.

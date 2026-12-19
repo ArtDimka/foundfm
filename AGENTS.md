@@ -15,6 +15,10 @@ running. Work through it in order and report real results, never assumed ones.
   musicbrainz.org yourself while the server runs, and never start a second server instance without
   `FOUNDFM_NO_MB=1`. A second instance also needs `FOUNDFM_NO_SPOTIFY=1` (a copied Spotify login would poll and
   rotate the real instance's tokens) and `FOUNDFM_NO_EXT=1` (no duplicate Deezer / iTunes lookups).
+- To look entities up again while the server runs, queue them in the server instead of calling MusicBrainz:
+  `POST /api/admin/refresh {"kind": "track", "id": N, "bulk": true}` (admin token; bulk requests wait behind the
+  user's own **Refresh data** clicks, and the queue lives in memory, so re-queue after a restart).
+  `python app/mb.py mismatched N` lists candidates without any network request.
 - `python app/mb.py recheck N` is a MusicBrainz caller of its own: stop the server (and its autostart) first, keep N
   small (20 or so), and start the server again afterwards.
 - The server may already run under an autostart (check `GET http://127.0.0.1:8790/api/summary` first). Then restart it
@@ -50,7 +54,7 @@ Checks (use Python with the `csv` module, not line counting: fields contain comm
 1. Copy the file (do not move it) into the project folder as `recenttracks-<username>.csv`
    (drop the `-<number>` and the `.crdownload`). Keep the original download untouched.
 2. If a library already exists (`data/foundfm.db`), first copy `data/foundfm.db`, `data/ids.db`, `data/edits.db`,
-   `data/spotify.db` and `data/mb.db` to a dated folder under `backups/` (git-ignored; README, *Backups*). Never
+   `data/spotify.db`, `data/mb.db` and `data/ext.db` to a dated folder under `backups/` (git-ignored; README, *Backups*). Never
    delete `ids.db` (it keeps entity ids stable for the MusicBrainz data and images) or `spotify.db` (Spotify plays
    that cannot be fetched again).
 3. If a CSV with that name already exists, archive the old one before replacing it.
