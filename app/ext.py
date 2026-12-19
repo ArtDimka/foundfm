@@ -8,6 +8,7 @@ sources agree on is a strong suggestion, a single source is shown but never appl
 No keys. Rate: Deezer >= 1 s between requests, iTunes >= 3.5 s (Apple asks for about 20 per minute); a 403/429
 backs off. FOUNDFM_NO_EXT=1 switches it off (test instances).
 """
+import collections
 import json
 import os
 import re
@@ -118,6 +119,63 @@ def _jobs():
     return rows
 
 
+_prio = collections.deque()      # "Refresh data" track ids, asked again before the next regular job
+_prio_cv = threading.Condition()
+
+
+def _ask(c, tid, name, artist, sources, done):
+    for source in sources:
+        STATE["current"] = f"{source}: {artist} - {name}"
+        try:
+            h = LOOKUPS[source](artist, name)
+        except Exception as e:  # not cached: asked again on the next start
+            STATE["last_error"] = f"{source}: {type(e).__name__}: {e}"
+            time.sleep(5)
+            continue
+        c.execute("INSERT OR REPLACE INTO hits VALUES (?,?,?,?,?,?,?,?)",
+                  (tid, source, "ok" if h else "none", h and h["album"], h and h["title"], h and h["artist"],
+                   h and json.dumps(h["data"]), int(time.time())))
+        c.commit()
+        done.add((tid, source))
+
+
+def request(tid):
+    """Queue a track for a fresh Deezer + iTunes lookup (any track, album or not). -> place in the queue."""
+    with _prio_cv:
+        if tid not in _prio:
+            _prio.append(tid)
+        _prio_cv.notify()
+        return list(_prio).index(tid) + 1
+
+
+def queued(tid):
+    if STATE.get("refreshing") == tid:
+        return 0
+    q = list(_prio)
+    return q.index(tid) + 1 if tid in q else None
+
+
+def _drain(c, done):
+    while True:
+        with _prio_cv:
+            if not _prio:
+                return
+            tid = _prio[0]
+            STATE["refreshing"] = tid
+        try:
+            m = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+            r = m.execute("SELECT t.name, ar.name FROM tracks t JOIN artists ar ON ar.id = t.artist_id WHERE t.id = ?",
+                          (tid,)).fetchone()
+            m.close()
+            if r:
+                _ask(c, tid, r[0], r[1], LOOKUPS, done)
+        finally:
+            with _prio_cv:
+                if _prio and _prio[0] == tid:
+                    _prio.popleft()
+                STATE["refreshing"] = None
+
+
 def worker():
     init_db()
     c = sqlite3.connect(EXT_DB, timeout=10)
@@ -125,22 +183,28 @@ def worker():
     jobs = _jobs()
     STATE.update(running=True, total=len(jobs), checked=sum(1 for t, *_ in jobs if (t, "itunes") in done))
     for tid, name, artist, _n in jobs:
-        for source, fn in LOOKUPS.items():
-            if (tid, source) in done:
-                continue
-            STATE["current"] = f"{source}: {artist} - {name}"
-            try:
-                h = fn(artist, name)
-            except Exception as e:  # not cached: asked again on the next start
-                STATE["last_error"] = f"{source}: {type(e).__name__}: {e}"
-                time.sleep(5)
-                continue
-            c.execute("INSERT OR REPLACE INTO hits VALUES (?,?,?,?,?,?,?,?)",
-                      (tid, source, "ok" if h else "none", h and h["album"], h and h["title"], h and h["artist"],
-                       h and json.dumps(h["data"]), int(time.time())))
-            c.commit()
+        _drain(c, done)
+        _ask(c, tid, name, artist, [s for s in LOOKUPS if (tid, s) not in done], done)
         STATE["checked"] += 1
     STATE.update(running=False, current=None)
+    while True:  # all asked: keep serving refresh requests
+        with _prio_cv:
+            while not _prio:
+                _prio_cv.wait()
+        _drain(c, done)
+        STATE["current"] = None
+
+
+def entry(tid):
+    """-> {source: {status: ok | none | missing, album, checked_at}} for the source indicators."""
+    out = {s: {"status": "missing"} for s in LOOKUPS}
+    if EXT_DB.exists():
+        c = sqlite3.connect(f"file:{EXT_DB.as_posix()}?mode=ro", uri=True)
+        for source, st, album, at in c.execute("SELECT source, status, album, checked_at FROM hits WHERE track_id = ?",
+                                               (tid,)):
+            out[source] = {"status": st, "album": album, "checked_at": at}
+        c.close()
+    return out
 
 
 def start():

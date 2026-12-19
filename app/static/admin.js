@@ -201,7 +201,36 @@ function entityBar(kind, e) {
   if (!isOn()) return '';
   const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
   return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}
-    ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}</div>`;
+    ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}
+    <span class="srcs" data-kind="${kind}" data-id="${e.id}"></span></div>`;
+}
+
+/* ---------------------------------------------------------------- data sources of one artist / album / track */
+const SRC_MARK = { ok: '✓', custom: '✓', none: '✗', missing: '…', off: '–' };
+const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', missing: 'not looked up yet', off: 'switched off' };
+let srcTimer = null;
+function srcPills(d, kind, id) {
+  const pills = d.sources.map(s => {
+    const q = s.queued == null ? '' : s.queued === 0 ? 'looking up now' : `queued (#${s.queued})`;
+    const tip = [s.label + ': ' + (SRC_WORD[s.status] || s.status), s.when && `checked ${s.when}`, s.detail, q].filter(Boolean).join(' · ');
+    const cls = q ? 'q' : s.status === 'ok' || s.status === 'custom' ? 'ok' : 'no';
+    return `<span class="src-p ${cls}" title="${esc(tip)}">${esc(s.label)} <b>${q ? '↻' : SRC_MARK[s.status] || '?'}</b></span>`;
+  }).join('');
+  return `${pills}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Look this ${kind} up again in every source, ahead of the background queue (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>`;
+}
+async function loadSources(el, wasBusy = false) {
+  const { kind, id } = el.dataset;
+  let d;
+  try { d = await F.api('/api/admin/sources', { kind, id }); } catch { return; }
+  if (!el.isConnected) return;
+  if (wasBusy && !d.busy) {  // the refresh is stored: show the new data
+    F.bumpImg(kind, +id);
+    toast('Data refreshed', { ms: 3000 });
+    return F.route();
+  }
+  el.innerHTML = srcPills(d, kind, id);
+  clearTimeout(srcTimer);
+  if (d.busy) srcTimer = setTimeout(() => loadSources(el, true), 3000);
 }
 const rowTool = it => isOn() ? `<button class="x" data-ad="hide" data-t="${it.track_id}" data-ts="${it.ts}" data-label="${esc(it.track)} — ${esc(it.artist)}" title="Delete this scrobble" aria-label="Delete this scrobble">×</button>` : '';
 
@@ -351,6 +380,12 @@ const H = {
   setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
   image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
+  refresh: async b => {
+    b.disabled = true;
+    try { await post('/api/admin/refresh', { kind: b.dataset.kind, id: +b.dataset.id }); }
+    catch (e) { b.disabled = false; return toast(esc(e.message), { warn: true }); }
+    loadSources(b.closest('.srcs'), true);
+  },
   'na-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, scope: 'missing' }], 'Album set'),
   'comp-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, from_album_id: +b.dataset.from }], 'Moved to the original album'),
   'comp-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Original album for “${b.dataset.track}”.`, +b.dataset.from),
@@ -413,7 +448,7 @@ document.addEventListener('keydown', e => {
 
 window.FFM_ADMIN = {
   on: isOn, entityBar, rowTool,
-  afterRender() { apply(); },
+  afterRender() { apply(); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
 };
 window.FFM_PAGES = {
   cleanup: async (token, q) => cleanup(token, q),

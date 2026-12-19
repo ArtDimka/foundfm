@@ -73,7 +73,16 @@ finds *Грот* and `черная` finds *Чёрная*.
 ## Edit mode
 
 Press **✎ Edit** in the header. Edit buttons appear on artist, album and track pages, a delete cross on every
-scrobble row, and three extra pages:
+scrobble row, and three extra pages.
+
+Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track:
+MusicBrainz plus the image for artists and albums, MusicBrainz, Deezer and iTunes for tracks. ✓ found, ✗ looked up
+and nothing found, … not looked up yet; hover for the date and what was found. **Refresh data** looks the page up
+again in every source, as the next job of each background queue (so the MusicBrainz limit of one request a second
+holds; expect anything from a few seconds to a minute when MusicBrainz is busy), then reloads the page. A refreshed
+image replaces the cached one only when one is found; an image you set yourself is never touched.
+
+The extra pages:
 
 - **Clean-up**
   - *Tracks without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other

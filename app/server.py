@@ -402,9 +402,10 @@ def _download(url):
         raise
 
 
-def _fetch_image(kind, eid):
+def _fetch_image(kind, eid, force=False):
     """Worker: albums try Cover Art Archive (exact MusicBrainz ids) first, then Deezer. Caches the image,
-    or a .miss marker that records which sources were tried (so a later MBID can trigger a retry)."""
+    or a .miss marker that records which sources were tried (so a later MBID can trigger a retry).
+    force ("Refresh data"): a found image replaces the cached one; finding nothing keeps the old one."""
     path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
     tried = ["deezer"]
     if kind == "album":
@@ -414,6 +415,7 @@ def _fetch_image(kind, eid):
             time.sleep(0.3)
             if body:
                 path.write_bytes(body)
+                miss.unlink(missing_ok=True)
                 return
     c = conn()
     url = None
@@ -442,20 +444,74 @@ def _fetch_image(kind, eid):
         req = urllib.request.Request(url, headers=UA)
         with urllib.request.urlopen(req, timeout=15) as r:
             path.write_bytes(r.read())
-    else:
+        miss.unlink(missing_ok=True)
+    elif not path.exists():
         miss.write_bytes(",".join(tried).encode())
 
 
 def _worker():
     while True:
-        kind, eid = _jobs.get()
+        kind, eid, force = _jobs.get()
         try:
-            _fetch_image(kind, eid)
+            _fetch_image(kind, eid, force)
         except Exception:
             pass  # network hiccup: not cached, next request enqueues again
         finally:
             _queued.discard((kind, eid))
             time.sleep(0.15)  # stay polite to the Deezer API
+
+
+def refresh_image(kind, eid):
+    """Fetch the image again (after a MusicBrainz refresh, which may bring a Cover Art Archive id)."""
+    if kind in ("artist", "album"):
+        _queued.add((kind, eid))
+        _jobs.put((kind, eid, True))
+
+
+mb.AFTER_REFRESH.append(refresh_image)
+
+
+def _when(ts):
+    return time.strftime("%d %b %Y", time.localtime(ts)) if ts else None
+
+
+def sources(kind, eid):
+    """Which data FoundFM has for one artist / album / track, per source, plus refresh-queue state."""
+    out = []
+    mb_on = bool(mb.STATE.get("enabled_worker"))
+    e = mb.entry(kind, eid)
+    out.append({"key": "mb", "label": "MusicBrainz", "status": e["status"] if mb_on or e["status"] != "missing" else "off",
+                "when": _when(e.get("checked_at")), "detail": e.get("mbid"), "queued": mb.queued(kind, eid)})
+    if kind in ("artist", "album"):
+        st = "custom" if admin.custom_path(kind, eid) else (
+            "ok" if (IMG_DIR / f"{kind}-{eid}.jpg").exists() else "none" if (IMG_DIR / f"{kind}-{eid}.miss").exists()
+            else "missing")
+        out.append({"key": "img", "label": "Cover" if kind == "album" else "Image", "status": st,
+                    "detail": "set by you" if st == "custom" else None,
+                    "queued": 1 if (kind, eid) in _queued else None})
+    else:
+        for source, e in ext.entry(eid).items():
+            out.append({"key": source, "label": {"deezer": "Deezer", "itunes": "iTunes"}[source],
+                        "status": e["status"] if not ext.off() or e["status"] != "missing" else "off",
+                        "when": _when(e.get("checked_at")), "detail": e.get("album"), "queued": ext.queued(eid)})
+    return {"sources": out, "busy": any(s["queued"] is not None for s in out)}
+
+
+def _kind(k):
+    if k not in ("artist", "album", "track"):
+        raise admin.Bad("kind must be artist, album or track")
+    return k
+
+
+def refresh(kind, eid):
+    """'Refresh data': everything for this entity goes to the front of its source's queue (rate limits stay)."""
+    if mb.STATE.get("enabled_worker"):
+        mb.request(kind, eid)       # the image follows once MusicBrainz is stored (AFTER_REFRESH)
+    else:
+        refresh_image(kind, eid)
+    if kind == "track" and not ext.off():
+        ext.request(eid)
+    return sources(kind, eid)
 
 
 def _state(kind, eid):
@@ -471,7 +527,7 @@ def _state(kind, eid):
             return "miss", None
     if (kind, eid) not in _queued:
         _queued.add((kind, eid))
-        _jobs.put((kind, eid))
+        _jobs.put((kind, eid, False))
     return "pending", None
 
 
@@ -548,6 +604,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = {**admin.no_album(c, flat), "ext": ext.status()}
             elif p == "/api/admin/compilations":
                 res = admin.compilations(c, flat)
+            elif p == "/api/admin/sources":
+                res = sources(_kind(flat.get("kind")), int(flat["id"]))
             elif p == "/api/admin/duplicates":
                 res = admin.duplicates(c, flat.get("kind", "artist"))
             elif p == "/api/admin/mb-missing":
@@ -610,6 +668,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = admin.download_image(body["url"]) if body is not None else raw
                 admin.save_image(q.get("kind", ""), int(q["id"]), data)
                 return self.send_json({"ok": True})
+            if p == "/api/admin/refresh":
+                return self.send_json(refresh(_kind(body.get("kind")), int(body["id"])))
             if p == "/api/admin/image-reset":
                 admin.reset_image(body["kind"], int(body["id"]))
                 return self.send_json({"ok": True})

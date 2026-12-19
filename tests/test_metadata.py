@@ -169,5 +169,51 @@ class ExternalVotes(Base):
             self.assertIsNone(ext.deezer("Other", "Hero"))
 
 
+class RefreshQueue(Base):
+    def test_mb_refresh_goes_first_and_overwrites(self):
+        self.build()
+        tr, al = self.ids("tracks"), self.ids("albums")
+        self.store_mb("track", tr["Hero"], {"title": "old", "releases": []})
+        seen, refreshed = [], []
+
+        def fake_fetch(kind, name, artist, mbid, album=None):
+            seen.append((kind, name, album))
+            return "new", {"title": name, "releases": [{"title": album or ""}]}
+        mb.AFTER_REFRESH.append(lambda k, i: refreshed.append((k, i)))
+        try:
+            with mock.patch.object(mb, "fetch", fake_fetch):
+                self.assertEqual(mb.request("track", tr["Hero"]), 1)
+                self.assertEqual(mb.request("album", al["Awake"]), 2)
+                self.assertEqual(mb.request("track", tr["Hero"]), 1)   # no duplicates
+                self.assertEqual(mb.queued("album", al["Awake"]), 2)
+                out = sqlite3.connect(mb.MB_DB)
+                mb._drain(out, set())
+                out.close()
+        finally:
+            mb.AFTER_REFRESH.pop()
+        # the track's album = the one it has most scrobbles with (2x Hits Collection vs 1x Awake)
+        self.assertEqual(seen, [("track", "Hero", "Hits Collection"), ("album", "Awake", None)])
+        self.assertEqual(refreshed, [("track", tr["Hero"]), ("album", al["Awake"])])
+        self.assertIsNone(mb.queued("track", tr["Hero"]))
+        self.assertEqual(mb.entry("track", tr["Hero"])["mbid"], "new")
+        self.assertEqual(mb.entry("artist", 999)["status"], "missing")
+
+    def test_ext_refresh_asks_both_sources_again(self):
+        self.build()
+        tid = self.ids("tracks")["Lucy"]
+        asked = []
+        fakes = {"deezer": lambda a, t: asked.append("deezer") or {"album": "Awake", "title": t, "artist": a, "data": {}},
+                 "itunes": lambda a, t: asked.append("itunes") or None}
+        with mock.patch.dict(ext.LOOKUPS, fakes):
+            ext.request(tid)
+            c = sqlite3.connect(ext.EXT_DB)
+            ext._drain(c, set())
+            c.close()
+        self.assertEqual(asked, ["deezer", "itunes"])
+        e = ext.entry(tid)
+        self.assertEqual((e["deezer"]["status"], e["deezer"]["album"], e["itunes"]["status"]), ("ok", "Awake", "none"))
+        self.assertIsNone(ext.queued(tid))
+
+
 if __name__ == "__main__":
     unittest.main()

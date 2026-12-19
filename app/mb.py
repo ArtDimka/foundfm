@@ -40,6 +40,11 @@ STATE = {"running": False, "current": None, "last_error": None, "requests": 0, "
          "backoff_until": 0, "processed": 0, "max_per_sec": 0, "total_jobs": 0}
 _last_start = [0.0]
 _recent = collections.deque(maxlen=12)
+# "Refresh data" requests from the UI: looked up again (cache ignored) before the next harvest job, oldest first.
+# Same thread, same _get, so the 1 request per second rule holds.
+_prio = collections.deque()
+_prio_cv = threading.Condition()
+AFTER_REFRESH = []   # callbacks(kind, local_id) run after a refresh is stored (the server re-fetches the image)
 
 
 def init_db():
@@ -269,6 +274,79 @@ def main_albums(main):
     return {t: v[0] for t, v in best.items()}
 
 
+def _job_for(kind, lid):
+    """-> (name, artist, mbid, album) for one entity, or None when it is gone from the library."""
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    try:
+        if kind == "artist":
+            r = main.execute("SELECT name, '', mbid FROM artists WHERE id = ?", (lid,)).fetchone()
+            return r and (*r, None)
+        if kind == "album":
+            r = main.execute("SELECT al.name, ar.name, al.mbid FROM albums al JOIN artists ar ON ar.id = al.artist_id "
+                             "WHERE al.id = ?", (lid,)).fetchone()
+            return r and (*r, None)
+        r = main.execute("SELECT t.name, ar.name, t.mbid FROM tracks t JOIN artists ar ON ar.id = t.artist_id "
+                         "WHERE t.id = ?", (lid,)).fetchone()
+        if not r:
+            return None
+        al = main.execute("SELECT al.name FROM scrobbles s JOIN albums al ON al.id = s.album_id WHERE s.track_id = ? "
+                          "GROUP BY s.album_id ORDER BY COUNT(*) DESC LIMIT 1", (lid,)).fetchone()
+        return (*r, al and al[0])
+    finally:
+        main.close()
+
+
+def _lookup(out, kind, lid, name, artist, mbid, album):
+    STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
+    used, data = fetch(kind, name, artist, mbid or None, album)
+    store(out, kind, lid, used, data)
+    STATE["processed"] += 1
+
+
+def request(kind, lid):
+    """Queue one entity for a fresh lookup, ahead of the harvest. -> its place in the queue (1 = next)."""
+    with _prio_cv:
+        if (kind, lid) not in _prio:
+            _prio.append((kind, lid))
+        _prio_cv.notify()
+        return list(_prio).index((kind, lid)) + 1
+
+
+def queued(kind, lid):
+    """-> place in the refresh queue (1 = next), 0 = being looked up right now, None = not queued."""
+    if STATE.get("refreshing") == (kind, lid):
+        return 0
+    q = list(_prio)
+    return q.index((kind, lid)) + 1 if (kind, lid) in q else None
+
+
+def _drain(out, done):
+    while True:
+        with _prio_cv:
+            if not _prio:
+                return
+            kind, lid = _prio[0]
+            STATE["refreshing"] = (kind, lid)
+        try:
+            job = _job_for(kind, lid)
+            if job:
+                _lookup(out, kind, lid, *job)
+                done.add((kind, lid))
+                for cb in AFTER_REFRESH:
+                    try:
+                        cb(kind, lid)
+                    except Exception:
+                        pass
+        except Exception as e:  # stays as it was; the user can press Refresh again
+            STATE["last_error"] = f"{type(e).__name__}: {e}"
+            time.sleep(5)
+        finally:
+            with _prio_cv:
+                if _prio and _prio[0] == (kind, lid):
+                    _prio.popleft()
+                STATE["refreshing"] = None
+
+
 def worker():
     init_db()
     out = sqlite3.connect(MB_DB, timeout=10)
@@ -276,21 +354,36 @@ def worker():
     jobs = _jobs()
     STATE.update(running=True, started=time.time(), total_jobs=len(jobs))
     for _c, _o, kind, lid, name, artist, mbid, album in jobs:
+        _drain(out, done)
         if (kind, lid) in done:
             continue
-        STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
         try:
-            used, data = fetch(kind, name, artist, mbid or None, album)
-            store(out, kind, lid, used, data)
-            STATE["processed"] += 1
+            _lookup(out, kind, lid, name, artist, mbid, album)
         except Exception as e:  # not cached; picked up again on the next start
             STATE["last_error"] = f"{type(e).__name__}: {e}"
             time.sleep(5)
     STATE.update(running=False, current=None)
+    while True:  # harvest finished: keep serving refresh requests
+        with _prio_cv:
+            while not _prio:
+                _prio_cv.wait()
+        _drain(out, done)
+        STATE["current"] = None
 
 
 def start():
+    STATE["enabled_worker"] = True
     threading.Thread(target=worker, daemon=True, name="musicbrainz").start()
+
+
+def entry(kind, lid):
+    """-> {status: ok | none | missing, mbid, checked_at} for the source indicators."""
+    if not MB_DB.exists():
+        return {"status": "missing"}
+    c = sqlite3.connect(f"file:{MB_DB.as_posix()}?mode=ro", uri=True)
+    r = c.execute("SELECT status, mbid, checked_at FROM mb_raw WHERE kind = ? AND local_id = ?", (kind, lid)).fetchone()
+    c.close()
+    return {"status": r[0], "mbid": r[1], "checked_at": r[2]} if r else {"status": "missing"}
 
 
 # ---------------------------------------------------------------- read side

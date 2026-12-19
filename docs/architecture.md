@@ -79,7 +79,16 @@ host).
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
-`POST ops`, `undo`, `dismiss`, `image`, `image-reset`; `GET no-album`, `duplicates`, `mb-missing`, `pick`, `history`.
+`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`; `GET no-album`, `compilations`, `duplicates`,
+`mb-missing`, `pick`, `history`, `sources`.
+
+`GET sources?kind=&id=` lists per source (`mb`, `img` for artists / albums, `deezer` and `itunes` for tracks) a status
+(`ok`, `none` = asked and nothing found, `missing` = not asked yet, `custom` image, `off`), the check date, a detail
+(MBID, found album) and `queued` (null, 0 = being looked up now, n = place in the queue). `POST refresh {kind, id}`
+puts the entity at the end of the *refresh* queue of each worker: `mb.request` (cache ignored; the image is fetched
+again through `mb.AFTER_REFRESH` once the answer is stored, or right away when MusicBrainz is off) and, for tracks,
+`ext.request`. Both workers drain their refresh queue before every regular job and keep waiting for refreshes after
+the harvest is done; the in-flight job is never interrupted. Refreshed images overwrite the cache only on success.
 The Spotify routes are listed under [Spotify](#spotify-appspotifypy).
 
 Clean-up queues:

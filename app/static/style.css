@@ -216,7 +216,14 @@ body.admin .admin-only { display: inline-block; }
 .adm-toggle { height: 36px; padding: 0 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-weight: 550; white-space: nowrap; }
 .adm-toggle:hover { color: var(--text); border-color: var(--faint); }
 body.admin .adm-toggle { background: var(--accent); border-color: var(--accent); color: #17100e; }
-.adm-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.adm-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; align-items: center; }
+.srcs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: 14px; }
+.src-p { font-size: 12.5px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); cursor: default; }
+.src-p b { font-weight: 600; margin-left: 2px; }
+.src-p.ok { color: var(--text); }
+.src-p.ok b { color: #5fb37a; }
+.src-p.q { color: var(--accent); border-color: var(--accent); }
+.srcs button:disabled { opacity: .55; cursor: default; }
 .adm-bar button, .adm-bar .btn, .btn { padding: 6px 13px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); font-size: 13.5px; display: inline-block; }
 .adm-bar button:hover, .btn:hover { border-color: var(--accent); color: var(--text); }
 .btn.off { opacity: .35; pointer-events: none; }
