@@ -79,7 +79,10 @@ Clean-up queues:
   its other scrobbles, else a MusicBrainz tracklist of one of the artist's albums that contains the title.
 - **duplicates**: names are compared with letters and digits only (so spaces, case and punctuation vanish; tracks also
   drop "feat. …"); groups of identical normalised names, plus pairs with a similarity of at least 0.9 inside an
-  artist (or inside a three-letter bucket for artists). Dismissed groups are remembered.
+  artist (or inside a three-letter bucket for artists). Albums and tracks are also grouped after `_untagged` strips a
+  trailing release tag (remaster, deluxe, expanded, anniversary, special edition, bonus track; never remix / live /
+  edit / acoustic / instrumental). A member whose scrobbles all came from Spotify (`sources`) moves its group to the
+  top and becomes the preselected `pick`, unless its name carries such a tag. Dismissed groups are remembered.
 
 ## MusicBrainz worker (`app/mb.py`)
 

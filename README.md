@@ -67,7 +67,9 @@ scrobble row, and three extra pages:
   - *Tracks without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other
     scrobbles or from a MusicBrainz tracklist; apply one, apply all, or choose an album by hand.
   - *Possible duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
-    very similar names. Nothing is merged without your click; "Not duplicates" hides a group.
+    very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
+    "(Deluxe Edition)"). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
+    preselected unless it only adds such a tag. Nothing is merged without your click; "Not duplicates" hides a group.
   - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos.
 - **History**: every edit with **Undo** / **Redo**.
 - **Spotify**: connect Spotify and import its streaming history, see [Spotify](#spotify).

@@ -257,10 +257,10 @@ async function dupsTab(q) {
     ST.groups[g.gkey] = g;
     return `<div class="dup" data-g="${g.gkey}">
       <div class="dup-h"><span class="muted">${esc(g.why)}${g.artist ? ` · ${link('artist', g.artist_id, g.artist)}` : ''}</span><span class="num muted">${fmt(g.scrobbles)} scrobbles</span></div>
-      ${g.members.map((m, i) => `<label class="dm"><input type="radio" name="k${g.gkey}" value="${m.id}" ${i === 0 ? 'checked' : ''}><span class="nm">${link(kind, m.id, m.name)}</span><span class="num muted">${fmt(m.scrobbles)}</span></label>`).join('')}
+      ${g.members.map((m, i) => `<label class="dm"><input type="radio" name="k${g.gkey}" value="${m.id}" ${(g.pick ?? g.members[0].id) === m.id ? 'checked' : ''}><span class="nm">${link(kind, m.id, m.name)}${m.spotify ? ` <i class="src" title="${m.spotify >= m.scrobbles ? 'Only from Spotify' : `${fmt(m.spotify)} from Spotify`}">●</i>` : ''}</span><span class="num muted">${fmt(m.scrobbles)}</span></label>`).join('')}
       <div class="dup-a"><button class="pri" data-ad="dup-merge" data-g="${g.gkey}">Merge others into the selected</button><button data-ad="dup-no" data-g="${g.gkey}">Not duplicates</button></div></div>`;
   }).join('');
-  return `<div class="seg" style="margin-bottom:18px">${sub}</div>${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups, largest first. Pick the correct spelling in each group; names are never merged without your click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
+  return `<div class="seg" style="margin-bottom:18px">${sub}</div>${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups${d.groups.some(g => g.spotify) ? `: the ${fmt(d.groups.filter(g => g.spotify).length)} with a name that only came from Spotify (<i class="src">●</i>) first, with Spotify's spelling preselected (unless it only adds a remaster / edition tag), then the rest largest first` : ', largest first'}. Pick the correct spelling in each group; names are never merged without your click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
 }
 
 async function mbTab(q) {

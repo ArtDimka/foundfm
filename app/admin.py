@@ -286,7 +286,34 @@ def duplicates(c, kind):
     return {"groups": [g for g in groups if g["gkey"] not in dismissed][:300]}
 
 
+# A release tag that streaming services add to the same recording or album: " - Remastered 2011", "(Deluxe Edition)".
+# Only used to group candidates; "Live", "Remix", "Edit" etc. are real versions and are left alone.
+_VTAG = re.compile(r"\s*(?:-\s+|[\(\[])[^\(\)\[\]]*?\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|reissue|"
+                   r"(?:special|collector'?s|legacy|bonus) edition|bonus tracks?(?: version)?)\b[^\(\)\[\]]*[\)\]]?\s*$", re.I)
+
+
+_REAL_VERSION = re.compile(r"\b(?:re)?mix(?:es)?\b|\blive\b|\bacoustic\b|\binstrumental\b|\bedit\b", re.I)
+
+
+def _untagged(name):
+    prev = None
+    while prev != name:  # "(Anniversary Remix)" is a different recording, not a tag
+        prev, name = name, _VTAG.sub(lambda m: m.group(0) if _REAL_VERSION.search(m.group(0)) else "", name)
+    return name
+
+
+def _spotify_counts(c, kind):
+    """entity id -> number of its scrobbles that came from Spotify (none when the sources table is empty/missing)."""
+    col = {"artist": "artist_id", "album": "album_id", "track": "track_id"}[kind]
+    try:
+        return dict(c.execute(f"SELECT s.{col}, COUNT(*) FROM scrobbles s JOIN sources src ON src.scrobble_id = s.id "
+                              f"WHERE s.{col} IS NOT NULL GROUP BY s.{col}").fetchall())
+    except Exception:
+        return {}
+
+
 def _compute_duplicates(c, kind):
+    sp = _spotify_counts(c, kind)
     if kind == "artist":
         rows = c.execute("SELECT a.id, a.name, COUNT(s.id) n FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
                          "GROUP BY a.id").fetchall()
@@ -309,21 +336,44 @@ def _compute_duplicates(c, kind):
         exact = defaultdict(list)
         for it in items:
             exact[keyf(it[1])].append(it)
+        seen = set()
         for k, g in exact.items():
             if len(g) > 1 and k:
-                out.append(_group(kind, "same name apart from spaces, case or punctuation", g, scope))
+                out.append(_group(kind, "same name apart from spaces, case or punctuation", g, scope, sp))
+                seen.add(out[-1]["gkey"])
         for g in _similar_groups(items, keyf):
-            out.append(_group(kind, "very similar names", g, scope))
-    out.sort(key=lambda g: -g["scrobbles"])
+            out.append(_group(kind, "very similar names", g, scope, sp))
+            seen.add(out[-1]["gkey"])
+        if kind != "artist":  # "Song - Remastered 2011" vs "Song": Spotify adds these tags, Last.fm often doesn't
+            tagged = defaultdict(list)
+            for it in items:
+                tagged[keyf(_untagged(it[1]))].append(it)
+            for k, g in tagged.items():
+                if len(g) > 1 and k and len({keyf(it[1]) for it in g}) > 1:
+                    grp = _group(kind, "same name apart from a remaster / edition tag", g, scope, sp)
+                    if grp["gkey"] not in seen:
+                        out.append(grp)
+    # Groups where a name came only from Spotify go first: those are the new spellings to sort out.
+    out.sort(key=lambda g: (not g["spotify"], -g["scrobbles"]))
     return out
 
 
-def _group(kind, why, members, scope):
+def _group(kind, why, members, scope, sp=None):
+    sp = sp or {}
     members = sorted(members, key=lambda m: -m[2])
     ids = sorted(m[0] for m in members)
+    only = [m for m in members if sp.get(m[0], 0) >= m[2]]  # every scrobble of it came from Spotify
+    pick = members[0][0]
+    if only and len(only) < len(members):
+        # Spotify's spelling wins, except a Spotify name that only differs by a release tag ("- Remastered 2011"):
+        # then the plain name is kept.
+        plain = [m for m in members if _untagged(m[1]) == m[1]]
+        s = only[0]
+        pick = s[0] if _untagged(s[1]) == s[1] or not plain else plain[0][0]
     return {"kind": kind, "gkey": ",".join(map(str, ids)), "why": why, "artist": scope[1] if scope else None,
             "artist_id": scope[0] if scope else None, "scrobbles": sum(m[2] for m in members),
-            "members": [{"id": m[0], "name": m[1], "scrobbles": m[2]} for m in members]}
+            "spotify": bool(only) and len(only) < len(members), "pick": pick,
+            "members": [{"id": m[0], "name": m[1], "scrobbles": m[2], "spotify": sp.get(m[0], 0)} for m in members]}
 
 
 # ---------------------------------------------------------------- queues: no MusicBrainz match, pickers
