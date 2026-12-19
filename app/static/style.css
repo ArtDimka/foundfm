@@ -106,8 +106,8 @@ nav a.on { color: var(--text); background: var(--surface-2); }
 .row .bar u { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .row .cn { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .atr-sum { font-size: 13.5px; font-weight: 400; margin-left: 8px; }
-.atrs { display: flex; flex-direction: column; }
-.atr { display: grid; grid-template-columns: 34px minmax(0, 1fr) 56px 64px; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 9px; }
+.atrs { display: flex; flex-direction: column; margin: 0 -10px; }  /* rows bleed their hover padding, so the text lines up with the section title */
+.atr { display: grid; grid-template-columns: 22px minmax(0, 1fr) 56px 64px; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 9px; }
 .atr:hover { background: var(--surface); }
 .atr .n { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
 .atr .t { font-weight: 570; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
