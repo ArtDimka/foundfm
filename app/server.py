@@ -409,8 +409,9 @@ def _fetch_image(kind, eid, force=False):
     path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
     tried = ["deezer"]
     if kind == "album":
-        tried.append("caa")
-        for u in _caa_urls(eid):
+        urls = _caa_urls(eid)
+        tried.append(f"caa:{len(urls)}")   # a later MusicBrainz id means more urls than this, which earns a retry
+        for u in urls:
             body = _download(u)
             time.sleep(0.3)
             if body:
@@ -483,13 +484,18 @@ def sources(kind, eid):
     out.append({"key": "mb", "label": "MusicBrainz", "status": e["status"] if mb_on or e["status"] != "missing" else "off",
                 "when": _when(e.get("checked_at")), "detail": e.get("mbid"), "queued": mb.queued(kind, eid)})
     if kind in ("artist", "album"):
-        st = "custom" if admin.custom_path(kind, eid) else (
-            "ok" if (IMG_DIR / f"{kind}-{eid}.jpg").exists() else "none" if (IMG_DIR / f"{kind}-{eid}.miss").exists()
-            else "missing")
+        st = _img_status(kind, eid)
         out.append({"key": "img", "label": "Cover" if kind == "album" else "Image", "status": st,
                     "detail": "set by you" if st == "custom" else None,
                     "queued": 1 if (kind, eid) in _queued else None})
     else:
+        # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
+        # what the page waits for, so the page reloads with the cover once it arrives
+        k, i = _track_chain(eid)[0]
+        q = mb.queued(k, i) if k == "album" and mb.STATE.get("enabled_worker") else None
+        out.append({"key": "img", "label": "Cover", "status": _img_status(k, i),
+                    "detail": "the album's cover" if k == "album" else "the artist's image",
+                    "queued": q if q is not None else 1 if (k, i) in _queued else None})
         for source, e in ext.entry(eid).items():
             out.append({"key": source, "label": {"deezer": "Deezer", "itunes": "iTunes"}[source],
                         "status": e["status"] if not ext.off() or e["status"] != "missing" else "off",
@@ -519,6 +525,24 @@ def refresh(kind, eid, bulk=False):
     return sources(kind, eid)
 
 
+def _img_status(kind, eid):
+    """custom | ok | none (looked for, not found) | missing (not looked for yet): files only, never starts a fetch."""
+    if kind in ("artist", "album") and admin.custom_path(kind, eid):
+        return "custom"
+    if (IMG_DIR / f"{kind}-{eid}.jpg").exists():
+        return "ok"
+    return "none" if (IMG_DIR / f"{kind}-{eid}.miss").exists() else "missing"
+
+
+def _miss_is_final(kind, eid, miss):
+    """A miss stands unless Cover Art Archive has more ids to try now than when the marker was written (the album got
+    a MusicBrainz id since). Markers from before the count was recorded count as 0 ids."""
+    if kind != "album":
+        return True
+    m = re.search(rb"caa:(\d+)", miss.read_bytes())
+    return len(_caa_urls(eid)) <= (int(m[1]) if m else 0)
+
+
 def _state(kind, eid):
     custom = admin.custom_path(kind, eid) if kind in ("artist", "album") else None
     if custom:
@@ -527,8 +551,7 @@ def _state(kind, eid):
     if path.exists():
         return "ok", path
     if miss.exists():
-        # a miss from before Cover Art Archive was tried is worth one more go once the album has a MusicBrainz id
-        if not (kind == "album" and b"caa" not in miss.read_bytes() and _caa_urls(eid)):
+        if _miss_is_final(kind, eid, miss):
             return "miss", None
     if (kind, eid) not in _queued:
         _queued.add((kind, eid))
@@ -536,22 +559,27 @@ def _state(kind, eid):
     return "pending", None
 
 
+def _track_chain(eid):
+    """The images a track can show, best first: its top album's, then its artist's."""
+    c = conn()
+    r = c.execute("SELECT album_id FROM scrobbles WHERE track_id = ? AND album_id IS NOT NULL "
+                  "GROUP BY album_id ORDER BY COUNT(*) DESC LIMIT 1", (eid,)).fetchone()
+    t = c.execute("SELECT artist_id FROM tracks WHERE id = ?", (eid,)).fetchone()
+    c.close()
+    return ([("album", r[0])] if r else []) + ([("artist", t[0])] if t else [])
+
+
 def image_for(kind, eid):
-    """-> (state, path). state: ok | pending | miss. Tracks borrow their top album, then the artist."""
+    """-> (state, path, final). state: ok | pending | miss. Tracks borrow their top album, then the artist; `final`
+    is False for a borrowed fallback (or no image at all), which the client must look up again later, because the
+    better image may turn up after this answer."""
     IMG_DIR.mkdir(parents=True, exist_ok=True)
-    chain = [(kind, eid)]
-    if kind == "track":
-        c = conn()
-        r = c.execute("SELECT album_id FROM scrobbles WHERE track_id = ? AND album_id IS NOT NULL "
-                      "GROUP BY album_id ORDER BY COUNT(*) DESC LIMIT 1", (eid,)).fetchone()
-        t = c.execute("SELECT artist_id FROM tracks WHERE id = ?", (eid,)).fetchone()
-        c.close()
-        chain = ([("album", r[0])] if r else []) + ([("artist", t[0])] if t else [])
-    for k, i in chain:
+    chain = _track_chain(eid) if kind == "track" else [(kind, eid)]
+    for n, (k, i) in enumerate(chain):
         st, p = _state(k, i)
         if st != "miss":
-            return st, p
-    return "miss", None
+            return st, p, n == 0
+    return "miss", None, kind != "track"
 
 
 # ---------------------------------------------------------------- HTTP
@@ -569,16 +597,28 @@ class Handler(BaseHTTPRequestHandler):
         if "--verbose" in sys.argv:
             super().log_message(fmt, *args)
 
-    def send_json(self, obj, status=200):
+    def send_json(self, obj, status=200, final=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if final is not None:
+            self.send_header("X-Img-Final", "1" if final else "0")
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, path, cache="no-cache"):
+    def send_file(self, path, cache="no-cache", etag=False, final=None):
+        tag = None
+        if etag:
+            stt = path.stat()
+            tag = f'"{path.name}-{stt.st_mtime_ns}-{stt.st_size}-{int(bool(final))}"'
+            if self.headers.get("If-None-Match") == tag:
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                return
         data = path.read_bytes()
         ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
@@ -587,6 +627,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
+        if tag:
+            self.send_header("ETag", tag)
+        if final is not None:
+            self.send_header("X-Img-Final", "1" if final else "0")
         self.end_headers()
         self.wfile.write(data)
 
@@ -728,10 +772,12 @@ class Handler(BaseHTTPRequestHandler):
             elif (m := re.fullmatch(r"/api/(artist|album|track)/(\d+)", p)):
                 res = {"artist": api_artist, "album": api_album, "track": api_track}[m[1]](int(m[2]))
             elif (m := re.fullmatch(r"/img/(artist|album|track)/(\d+)", p)):
-                st, img = image_for(m[1], int(m[2]))
+                st, img, final = image_for(m[1], int(m[2]))
                 if st == "ok":
-                    return self.send_file(img, "no-cache" if "custom" in img.parts else "public, max-age=86400")
-                return self.send_json({"state": st}, 202 if st == "pending" else 404)
+                    # a track's image is whatever its album / artist has right now: always revalidate (304, no body)
+                    return self.send_file(img, "no-cache" if "custom" in img.parts or m[1] == "track" else "public, max-age=86400",
+                                          etag=True, final=final)
+                return self.send_json({"state": st}, 202 if st == "pending" else 404, final=final)
             elif p.startswith("/api/"):
                 res = ({"error": "not found"}, 404)
             else:

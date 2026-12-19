@@ -78,6 +78,17 @@ Images answer `200` (cached), `202` (queued, the client retries) or `404` (nothi
 through a small pool instead of `<img>` tags so slow lookups never block API calls (browsers cap connections per
 host).
 
+A track has no image of its own: `image_for` walks `_track_chain` (top album, then artist) and answers with the first
+that is not a miss. `X-Img-Final: 0` marks a borrowed fallback or no image for a track; the client keeps those for
+20 s only (`tmpCache`), final answers for the session (`urlCache`). Track images are sent `no-cache` with an `ETag`
+(file name, mtime, size, final flag), so the browser revalidates (304) instead of holding yesterday's fallback;
+artist and album images keep `max-age=86400`, bust by `?v=` after a refresh. In edit mode a track's **Cover** label
+is its top album's (or artist's) image and its queue state, so the page waits for the cover like for any refresh.
+
+A `.miss` marker (`deezer` and, for albums, `caa:<n>`) records which sources were tried and how many Cover Art
+Archive ids existed; `_miss_is_final` lets an album retry when there are more ids now, so a MusicBrainz id found
+later gets its cover without a manual refresh. Markers written before the count existed read as `caa:0`.
+
 ## Admin API (`/api/admin/*`)
 
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the

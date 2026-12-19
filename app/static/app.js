@@ -71,8 +71,10 @@ function art(kind, id, name, shape = 'sq', size) {
   return `<div class="art ${cls}" style="--h:${hue(id)}${size ? `;--s:${size}px` : ''}" data-img="${kind}/${id}"><span class="ini">${esc(initials(name))}</span></div>`;
 }
 let imgEpoch = (() => { try { return +localStorage.getItem('ffm.imgv') || 0; } catch { return 0; } })();
-const bumpImg = () => { imgEpoch = Date.now(); urlCache.clear(); try { localStorage.setItem('ffm.imgv', imgEpoch); } catch { /* ignore */ } };
+const bumpImg = () => { imgEpoch = Date.now(); urlCache.clear(); tmpCache.clear(); try { localStorage.setItem('ffm.imgv', imgEpoch); } catch { /* ignore */ } };
 const urlCache = new Map();
+const tmpCache = new Map();   // provisional answers (a track's fallback image), good for TMP_MS
+const TMP_MS = 20000;
 const imgQ = []; let imgActive = 0;
 const io = new IntersectionObserver(es => es.forEach(e => {
   if (e.isIntersecting) { io.unobserve(e.target); imgQ.push([e.target, 0]); pump(); }
@@ -92,11 +94,16 @@ function pump() {
     if (!el.isConnected) continue;
     const key = el.dataset.img;
     if (urlCache.has(key)) { const u = urlCache.get(key); if (u) show(el, u); continue; }
+    const tmp = tmpCache.get(key);
+    if (tmp && Date.now() - tmp.t < TMP_MS) { if (tmp.u) show(el, tmp.u); continue; }
     imgActive++;
     fetch('/img/' + key + (imgEpoch ? `?v=${imgEpoch}` : '')).then(async r => {
-      if (r.status === 200) { const u = URL.createObjectURL(await r.blob()); urlCache.set(key, u); show(el, u); }
+      // a track borrowing its artist's image (or having none) is provisional: the album's cover may arrive later
+      const final = r.headers.get('X-Img-Final') !== '0';
+      const keep = (u) => (final ? urlCache.set(key, u) : tmpCache.set(key, { u, t: Date.now() }));
+      if (r.status === 200) { const u = URL.createObjectURL(await r.blob()); keep(u); show(el, u); }
       else if (r.status === 202 && tries < 10) setTimeout(() => { imgQ.push([el, tries + 1]); pump(); }, 1200 + tries * 500);
-      else if (r.status === 404) urlCache.set(key, null);
+      else if (r.status === 404) keep(null);
     }).catch(() => { }).finally(() => { imgActive--; pump(); });
   }
 }

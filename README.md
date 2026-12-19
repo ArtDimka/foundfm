@@ -232,6 +232,13 @@ Artist pictures come from Deezer. Album covers come from the Cover Art Archive b
 known, otherwise from Deezer. Images are fetched lazily, cached in `data/img/`, and anything not found shows a
 coloured placeholder. Custom images you set in edit mode win over both.
 
+A track shows the cover of the album it was scrobbled on most, and its artist's picture when that album has none.
+The track switches to the album's cover as soon as one exists, even if it is found later (the track page waits for
+it like for any other refresh, and a borrowed picture is never remembered for good). A *not found* is remembered in
+`data/img/` as a `.miss` file so the same lookup is not repeated on every page view; an album with a miss is looked
+up again once Cover Art Archive has an id for it that was not known before (it got a MusicBrainz id), and
+**Refresh data** forces a new lookup.
+
 ## Configuration
 
 Optional. Put a `data/config.json`, or use environment variables (variables win):
