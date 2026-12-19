@@ -610,5 +610,21 @@ class TestRoutes(Base):
         self.fake.forced = [(429, {"Retry-After": "3"}, b"")]
 
 
+class TestEmptyLibrary(TestRoutes):
+    """A Spotify-only user starts with an empty CSV: every page must still load."""
+    CSV_ROWS = []
+
+    def test_read_api_answers_on_an_empty_library(self):
+        for p in ("/api/summary", "/api/period?from=0&to=9999999999", "/api/top?kind=artist", "/api/scrobbles",
+                  "/api/timeline", "/api/heatmap", "/api/dist", "/api/years", "/api/genres"):
+            s, r = self.req("GET", p)
+            self.assertEqual(s, 200, p)
+        r = self.req("GET", "/api/summary")[1]
+        self.assertEqual((r["total"], r["best_day"]), (0, {"date": None, "count": 0}))
+
+    test_writes_need_the_admin_token = None
+    test_connect_callback_import_through_http = None
+
+
 if __name__ == "__main__":
     unittest.main()

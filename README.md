@@ -110,7 +110,9 @@ uses their own app; the Client ID is not shared.
 
 ### What counts
 
-- **Live**: every play Spotify reports. Spotify lists a track once it played for about 30 seconds.
+- **Live**: every play Spotify reports. In practice Spotify lists a track in *recently played* once it has played
+  to the end; a track you skip after half a minute did not show up there in a test on a real account
+  (December 2026). Those plays are in the streaming history files, so an import later fills them in.
 - **Import**: Last.fm's rule. A record counts if it played at least 30 seconds and either at least 4 minutes, or
   to the end (`reason_end` is `trackdone`), or at least half of the track. The files carry no track length, so half
   only works when the length is known from a live poll of the same track or from MusicBrainz; importing again later

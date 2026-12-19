@@ -115,7 +115,8 @@ def api_summary(q):
     meta = dict(c.execute("SELECT k, v FROM meta").fetchall())
     return {"user": USERNAME, "tz": TZ_NAME, "tz_offset": TZ_OFFSET, "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
             "artists": r["ar"], "albums": r["al"], "tracks": r["tr"], "active_days": len(days),
-            "longest_streak": longest, "best_day": {"date": best["d"], "count": best["n"]},
+            "longest_streak": longest,
+            "best_day": {"date": best["d"], "count": best["n"]} if best else {"date": None, "count": 0},
             "source": meta.get("source"), "imported_at": int(meta.get("imported_at", 0)),
             "spotify": int(meta.get("spotify", 0)), "listened": listened(c, "", [])}
 
