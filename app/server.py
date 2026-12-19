@@ -347,7 +347,7 @@ def api_search(q):
 
 
 # ---------------------------------------------------------------- images (Deezer, cached on disk)
-UA = {"User-Agent": "FoundFM/0.1 (local personal viewer)"}
+UA = {"User-Agent": "FoundFM/0.1 (local personal scrobbler)"}
 
 
 def _fetch_json(url):

@@ -1,13 +1,19 @@
 # FoundFM
 
-A private, local viewer **and editor** for your Last.fm scrobble history.
+A private, local **scrobbler, viewer and editor** for your listening history: your Last.fm past plus everything
+you play on Spotify from now on.
 
 Last.fm still stores everything you ever listened to, but since December 2026 getting it back out through the
-API needs a Pro subscription. FoundFM takes a CSV export of your history and turns it into a fast,
-Last.fm-style web app that runs on your own machine: charts, top lists, calendar heatmap, artist / album /
-track pages, MusicBrainz details and artwork. It also lets you **fix the history**: merge duplicate
-artists, give orphan tracks an album, rename, delete a scrobble, swap an image. Every change is undoable and your
-original CSV is never modified.
+API needs a Pro subscription. FoundFM does three things on your own machine:
+
+- **Keeps your history.** It takes a CSV export of your Last.fm scrobbles and turns it into a fast, Last.fm-style
+  web app: charts, top lists, calendar heatmap, artist / album / track pages, MusicBrainz details and artwork.
+- **Keeps scrobbling.** Connect Spotify and FoundFM records what you play (it checks every 10 minutes) and imports
+  Spotify's full streaming history files, so the library keeps growing after your last Last.fm export and gaps get
+  filled. Plays that are already in the export are not counted twice. See [Spotify scrobbling](#spotify-scrobbling).
+- **Fixes the history.** Merge duplicate artists, give orphan tracks an album, rename, delete a scrobble, swap an
+  image. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
+  modified.
 
 - Zero dependencies: Python standard library, SQLite, plain JavaScript. No build step, no Docker.
 - Everything stays on your machine. The server listens on `127.0.0.1` only.
@@ -18,7 +24,9 @@ original CSV is never modified.
 You need Python 3.10 or newer (tested on 3.10, 3.11 and 3.14; there is nothing to install).
 
 1. **Get your data** as CSV, see [Getting your scrobbles](#getting-your-scrobbles).
-2. Put the file in the project folder, named like `recenttracks-<yourname>.csv`.
+2. Put the file in the project folder, named like `recenttracks-<yourname>.csv`. No Last.fm history? Create that file
+   with only the header line (`uts,utc_time,artist,artist_mbid,album,album_mbid,track,track_mbid`) and use Spotify
+   as your only source.
 3. Start the server:
 
    ```bash
@@ -28,7 +36,8 @@ You need Python 3.10 or newer (tested on 3.10, 3.11 and 3.14; there is nothing t
 4. Open <http://127.0.0.1:8790>.
 
 The first start builds the library from the CSV into `data/` (a couple of seconds). After that, restarts are
-instant. Optional settings are in [Configuration](#configuration).
+instant. Optional settings are in [Configuration](#configuration). To keep scrobbling, set up
+[Spotify scrobbling](#spotify-scrobbling) and keep the server [running in the background](#running-in-the-background).
 
 ## Getting your scrobbles
 
@@ -50,7 +59,7 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Page | What it shows |
 | --- | --- |
 | Overview | Totals, scrobbles over time, top artists / tracks / albums for a period (7D to All, or a year), latest scrobbles, time listened |
-| Scrobbles | Full history, search by track, artist or album, filter by artist / album / track |
+| Scrobbles | Full history, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
 | Artists, Albums, Tracks | Ranked lists with bars, filter, paging |
 | Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks, albums, **About** block from MusicBrainz (genres, country, label, release date, links, tracklist, credits) |
 | Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
@@ -72,7 +81,8 @@ scrobble row, and three extra pages:
     preselected unless it only adds such a tag. Nothing is merged without your click; "Not duplicates" hides a group.
   - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos.
 - **History**: every edit with **Undo** / **Redo**.
-- **Spotify**: connect Spotify and import its streaming history, see [Spotify](#spotify).
+- **Spotify**: connect Spotify, see when it last checked, and import streaming history files, see
+  [Spotify scrobbling](#spotify-scrobbling).
 
 Operations: merge (artist, album, track), rename, set / clear album, delete scrobble(s), change or reset an
 artist / album image (upload, drag and drop, or a link).
@@ -81,9 +91,9 @@ Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of t
 survive a re-export: export again later, replace the CSV, rebuild, and your fixes apply to the new data.
 See [docs/architecture.md](docs/architecture.md).
 
-## Spotify
+## Spotify scrobbling
 
-Optional. FoundFM can add what you play on Spotify to the same library, next to the Last.fm export, in two ways:
+Optional. FoundFM scrobbles what you play on Spotify into the same library as your Last.fm export, in two ways:
 
 - **Live**: while the server runs, it asks Spotify for your recently played tracks every 10 minutes
   (`GET /me/player/recently-played`, scope `user-read-recently-played`) and stores each new play.
@@ -189,7 +199,7 @@ Optional. Put a `data/config.json`, or use environment variables (variables win)
 | `username` | `FOUNDFM_USERNAME` | from the CSV file name |
 | `csv` | `FOUNDFM_CSV` | newest `recenttracks-*.csv` in the project folder |
 | `port` | `FOUNDFM_PORT` | `8790` |
-| `spotify_client_id` (see [Spotify](#spotify)) | `FOUNDFM_SPOTIFY_CLIENT_ID` | none, Spotify off |
+| `spotify_client_id` (see [Spotify scrobbling](#spotify-scrobbling)) | `FOUNDFM_SPOTIFY_CLIENT_ID` | none, Spotify off |
 | `spotify_poll_minutes` | `FOUNDFM_SPOTIFY_POLL_MINUTES` | `10` |
 | data folder | `FOUNDFM_DATA` | `./data` |
 
@@ -246,7 +256,7 @@ app/db.py           CSV -> SQLite, replays the edit log, stable ids
 app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
 app/mb.py           MusicBrainz harvester (1 request per second)
-app/spotify.py      Spotify login, recently-played poller, streaming history import
+app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/config.py       settings
 app/static/         the web app (index.html, app.js, admin.js, style.css)
 tests/              unit tests and the admin end-to-end check

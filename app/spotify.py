@@ -39,7 +39,7 @@ POLL_SECONDS = int(config.CFG["spotify_poll_minutes"] * 60)
 PAGE = 50              # the most recently-played returns per request
 MAX_PAGES = 5          # per poll; at 10 minutes between polls one page is plenty
 MAX_IMPORT = 64 * 1024 * 1024
-UA = "FoundFM/0.1 (local personal viewer)"
+UA = "FoundFM/0.1 (local personal scrobbler)"
 
 MIN_MS = 30_000        # Last.fm ignores anything shorter
 LONG_MS = 240_000      # ... and counts anything from 4 minutes on

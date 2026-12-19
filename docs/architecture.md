@@ -1,7 +1,9 @@
 # Architecture
 
-FoundFM is a read-mostly web app over one SQLite library that is **derived data**: it can always be rebuilt from
-the CSV export, the Spotify plays and the edit log.
+FoundFM is a local scrobbler and a web app over one SQLite library. The library is **derived data**: it can always
+be rebuilt from its sources, the Last.fm CSV export, the Spotify plays FoundFM scrobbled (`data/spotify.db`, filled by
+the poller and by history imports) and the edit log. The web app only reads the library; edits and new plays go to
+their source and trigger a rebuild.
 
 ```
 recenttracks-<user>.csv ───┐

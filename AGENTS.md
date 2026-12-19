@@ -1,7 +1,9 @@
-# Instructions for an AI agent: handling a Last.fm export
+# Instructions for an AI agent: handling a Last.fm export or Spotify history
 
 Read this when the user hands you a file downloaded from <https://lastfm.ghan.nl/export/> (or asks you to
-get one) and wants it in FoundFM. Work through it in order and report real results, never assumed ones.
+get one) and wants it in FoundFM, or brings Spotify's streaming history files (section 7). FoundFM also scrobbles
+Spotify live once connected (README, *Spotify scrobbling*); that needs no agent work beyond keeping the server
+running. Work through it in order and report real results, never assumed ones.
 
 ## 0. Ground rules
 
@@ -83,3 +85,15 @@ the interface improves as it fills.
   `/api/admin/ops` with the token) so the change is logged and undoable.
 - Do not commit or push `data/`, `*.csv`, screenshots of the user's listening, or the contact e-mail.
 - Do not expose the server beyond `127.0.0.1`.
+
+## 7. Spotify streaming history files
+
+The user requests them at Spotify (Account → Privacy → *Extended streaming history*) and gets a zip.
+
+1. Unzip into a new folder; only `Streaming_History_Audio_*.json` matter (video and podcast files are ignored).
+2. Back up `data/spotify.db` first (section 3).
+3. Import: with the server running, use the **Spotify** page in edit mode (drop the files) or
+   `python app/spotify.py import <folder>`; both store the plays and rebuild the library. Importing the same files
+   again adds nothing.
+4. Report `added`, `already` (same play already in the CSV or seen live) and `not_counted` (shorter than Last.fm's
+   rule allows), and the new `spotify` count from `/api/summary`.

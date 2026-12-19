@@ -32,11 +32,12 @@ class Base(unittest.TestCase):
             w.writerow(HEADER)
             for ts, ar, al, tr, mbid in ROWS:
                 w.writerow([ts, "x", ar, "", al, "", tr, mbid])
-        self.saved = (db.DATA, db.DB_PATH, db.IDS_DB)
+        self.saved = (db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB)
         db.DATA, db.DB_PATH, db.IDS_DB = self.tmp, self.tmp / "lib.db", self.tmp / "ids.db"
+        db.SPOTIFY_DB = self.tmp / "spotify.db"  # never the real Spotify plays
 
     def tearDown(self):
-        db.DATA, db.DB_PATH, db.IDS_DB = self.saved
+        db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB = self.saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def build(self, ops=None):

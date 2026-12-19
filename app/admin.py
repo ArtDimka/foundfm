@@ -464,7 +464,7 @@ def download_image(url):
     u = urllib.parse.urlparse(url)
     if u.scheme not in ("http", "https") or not u.netloc:
         raise Bad("the link must start with http:// or https://")
-    req = urllib.request.Request(url, headers={"User-Agent": "FoundFM/0.1 (local personal viewer)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "FoundFM/0.1 (local personal scrobbler)"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             body = r.read(MAX_IMAGE + 1)

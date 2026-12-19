@@ -219,7 +219,7 @@ const pager = (base, page, total) => {
 
 async function cleanup(token, q) {
   const tab = q.get('tab') || 'noalbum';
-  const head = `<div class="page-h"><h1>Clean-up</h1><p class="muted" style="margin:6px 0 0">Fix what the Last.fm export got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
+  const head = `<div class="page-h"><h1>Clean-up</h1><p class="muted" style="margin:6px 0 0">Fix what the Last.fm export or Spotify got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
   if (tab === 'dups') return head + await dupsTab(q);
   if (tab === 'mb') return head + await mbTab(q);
   return head + await noAlbumTab(q);
@@ -283,7 +283,7 @@ async function history() {
 async function spotifyPage() {
   const s = await F.api('/api/admin/spotify');
   const when = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : 'never';
-  const head = `<div class="page-h"><h1>Spotify</h1><p class="muted" style="margin:6px 0 18px">Adds what you play on Spotify to the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
+  const head = `<div class="page-h"><h1>Spotify</h1><p class="muted" style="margin:6px 0 18px">Scrobbles what you play on Spotify into the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
   let conn;
   if (!s.enabled) conn = '<p>Spotify is switched off on this instance (<code>FOUNDFM_NO_SPOTIFY</code>).</p>';
   else if (!s.configured) conn = `<p>Not set up yet: create a Spotify app with the redirect URI <code>${esc(s.redirect_uri)}</code>, put its Client ID in <code>data/config.json</code> as <code>spotify_client_id</code>, and restart FoundFM.</p>`;
