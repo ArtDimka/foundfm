@@ -61,7 +61,14 @@ Do not delete `ids.db` unless you also discard `mb.db` and `data/img/`.
 
 `/api/summary`, `/api/period`, `/api/top`, `/api/scrobbles`, `/api/timeline`, `/api/heatmap`, `/api/dist`,
 `/api/years`, `/api/search`, `/api/genres`, `/api/mb`, `/api/artist|album|track/<id>`, `/img/<kind>/<id>`.
-Period filters are `from` / `to` Unix timestamps. Per-day and per-hour statistics use the configured fixed offset.
+Period filters are `from` / `to` Unix timestamps; `artist_id` / `album_id` / `track_id` narrow any of them
+(`/api/top?type=albums&artist_id=…` is the per-artist album list). Per-day and per-hour statistics use the configured
+fixed offset.
+
+Text search goes through `fold()`, a SQLite function registered on every read connection (`db.fold`: NFKC, Unicode
+case folding, ё → е). SQLite's own `lower()` and `LIKE` only fold ASCII, which made Cyrillic search case-sensitive.
+Scrobble search matches entity names first (`track_id IN (SELECT id FROM tracks WHERE fold(name) LIKE ?)` …) so the
+Python function runs over ~40k names, not over every scrobble.
 
 Images answer `200` (cached), `202` (queued, the client retries) or `404` (nothing found). The client loads them
 through a small pool instead of `<img>` tags so slow lookups never block API calls (browsers cap connections per

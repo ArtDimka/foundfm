@@ -13,6 +13,7 @@ import re
 import sqlite3
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import config
@@ -47,10 +48,17 @@ def norm(s: str) -> str:
     return " ".join((s or "").split()).casefold()
 
 
+def fold(s) -> str:
+    """Search form of a name: Unicode case folding (SQLite's lower() and LIKE only fold ASCII, so "Грот" never
+    matched "грот"), NFKC, and ё -> е because most people type е."""
+    return unicodedata.normalize("NFKC", s or "").casefold().replace("ё", "е")
+
+
 def connect():
     """Read-only connection to the library, with the MusicBrainz database attached as `mb`."""
     c = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
+    c.create_function("fold", 1, fold, deterministic=True)
     c.execute(f"ATTACH DATABASE 'file:{MB_DB.as_posix()}?mode=ro' AS mb")
     return c
 

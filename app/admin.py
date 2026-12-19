@@ -205,9 +205,9 @@ def no_album(c, q):
     artist_id = int(q["artist_id"]) if q.get("artist_id") else None
     where, args = (" WHERE s.artist_id = ?", (artist_id,)) if artist_id else ("", ())
     rows = _suggestion_rows(c, where, args)
-    search = (q.get("q") or "").strip().casefold()
+    search = dbmod.fold((q.get("q") or "").strip())
     if search:
-        rows = [r for r in rows if search in r["track"].casefold() or search in r["artist"].casefold()]
+        rows = [r for r in rows if search in dbmod.fold(r["track"]) or search in dbmod.fold(r["artist"])]
     if q.get("only_suggested") == "1":
         rows = [r for r in rows if r["suggestion"]]
     total = len(rows)
@@ -399,15 +399,15 @@ def mb_missing(c, q):
 
 
 def pick(c, q):
-    kind, s = q.get("kind"), (q.get("q") or "").strip().casefold()
+    kind, s = q.get("kind"), dbmod.fold((q.get("q") or "").strip())
     like = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     if kind == "artist":
         rows = c.execute("SELECT a.id, a.name, NULL artist, COUNT(s.id) n FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
-                         "WHERE lower(a.name) LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY n DESC LIMIT 15", (like,))
+                         "WHERE fold(a.name) LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY n DESC LIMIT 15", (like,))
     elif kind in ("album", "track") and q.get("artist_id"):
         table, col = ("albums", "album_id") if kind == "album" else ("tracks", "track_id")
         rows = c.execute(f"SELECT x.id, x.name, NULL artist, COUNT(s.id) n FROM {table} x JOIN scrobbles s ON s.{col} = x.id "
-                         "WHERE x.artist_id = ? AND lower(x.name) LIKE ? ESCAPE '\\' GROUP BY x.id ORDER BY n DESC LIMIT 15",
+                         "WHERE x.artist_id = ? AND fold(x.name) LIKE ? ESCAPE '\\' GROUP BY x.id ORDER BY n DESC LIMIT 15",
                          (int(q["artist_id"]), like))
     else:
         raise Bad("bad picker request")

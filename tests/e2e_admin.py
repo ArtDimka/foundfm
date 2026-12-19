@@ -1,5 +1,5 @@
 """End-to-end check of the admin API against a throwaway instance (never the live one):
-  start: FOUNDFM_DATA=<copy of data/foundfm.db + ids.db> FOUNDFM_PORT=8791 FOUNDFM_NO_MB=1 FOUNDFM_NO_SPOTIFY=1 python3 app/server.py
+  start: FOUNDFM_DATA=<copy of data/foundfm.db + ids.db + edits.db + spotify.db> FOUNDFM_PORT=8791 FOUNDFM_NO_MB=1 FOUNDFM_NO_SPOTIFY=1 python3 app/server.py
   run:   python3 -I -X utf8 tests/e2e_admin.py
 FOUNDFM_NO_MB is mandatory: a second instance must never add another MusicBrainz caller (max 1 req/s).
 FOUNDFM_NO_SPOTIFY keeps a copied Spotify login from polling (and rotating the live instance's tokens)."""

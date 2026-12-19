@@ -283,12 +283,21 @@ async function pOverview(token) {
     ${sec('Latest scrobbles', histList(rec.items), ['#/scrobbles', 'Full history'])}`;
 }
 
-const listState = { q: '', page: 0 };
-async function pList(type, token) {
+const listState = { q: '', page: 0, artist: null };
+async function pList(type, token, query) {
   listState.q = ''; listState.page = 0;
   const label = { artists: 'Artists', albums: 'Albums', tracks: 'Tracks' }[type];
-  const html = `<div class="page-h"><h1>${label}</h1></div>
-    <div class="bar-tools">${periodBar()}<input type="search" id="lq" placeholder="Filter ${label.toLowerCase()}" aria-label="Filter"></div>
+  // #/albums?artist_id=N, #/tracks?artist_id=N: everything of one artist, all time, most played first
+  const aid = type !== 'artists' && +query?.get('artist_id') || null;
+  listState.artist = aid;
+  let chip = '';
+  if (aid) {
+    const a = await api(`/api/artist/${aid}`);
+    if (token !== tokenNow) return null;
+    chip = `<p class="muted">All ${label.toLowerCase()} of <b style="color:var(--text)">${link('artist', aid, a.name)}</b>, all time · <a href="#/${type}">show all artists</a></p>`;
+  }
+  const html = `<div class="page-h"><h1>${label}</h1>${chip}</div>
+    <div class="bar-tools">${aid ? '' : periodBar()}<input type="search" id="lq" placeholder="Filter ${label.toLowerCase()}" aria-label="Filter"></div>
     <div id="list"><div class="loading">Loading…</div></div><div id="pager" class="pager"></div>`;
   setTimeout(() => {
     const el = $('#lq');
@@ -300,9 +309,10 @@ async function pList(type, token) {
 const PAGE = 50;
 async function refreshList(type, token) {
   if (token !== tokenNow) return;
-  const r = periodRange();
-  const d = await api('/api/top', { type, limit: PAGE, offset: listState.page * PAGE, q: listState.q, from: r.from, to: r.to });
+  const r = listState.artist ? {} : periodRange();
+  const d = await api('/api/top', { type, limit: PAGE, offset: listState.page * PAGE, q: listState.q, from: r.from, to: r.to, artist_id: listState.artist });
   if (token !== tokenNow) return;
+  if (listState.artist) d.items.forEach(it => { it.artist = null; });
   $('#list').innerHTML = d.items.length ? rows(d.items, type, d.max) : '<div class="muted" style="padding:24px 10px">Nothing found</div>';
   const pages = Math.max(1, Math.ceil(d.total / PAGE));
   $('#pager').innerHTML = `<button id="pp" ${listState.page === 0 ? 'disabled' : ''}>← Prev</button><span class="num">${fmt(d.total)} ${type} · page ${listState.page + 1} / ${fmt(pages)}</span><button id="pn" ${listState.page + 1 >= pages ? 'disabled' : ''}>Next →</button>`;
@@ -383,8 +393,10 @@ async function pEntity(kind, id, token) {
   let body = '';
   if (kind === 'artist') {
     const mx = e.top_tracks[0]?.c || 1;
-    body += `<div class="cols">${sec('Top tracks', rows(e.top_tracks.slice(0, 12).map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx))}
-      ${sec('Albums', e.albums.length ? cards(e.albums.slice(0, 6).map(a => ({ ...a, artist: null })), 'albums', 'g3') : '<div class="muted">No albums tagged</div>')}</div>`;
+    const allT = e.unique_tracks > 12 ? [`#/tracks?artist_id=${id}`, `All ${fmt(e.unique_tracks)} tracks`] : null;
+    const allA = e.unique_albums > 6 ? [`#/albums?artist_id=${id}`, `All ${fmt(e.unique_albums)} albums`] : null;
+    body += `<div class="cols">${sec('Top tracks', rows(e.top_tracks.slice(0, 12).map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx), allT)}
+      ${sec('Albums', e.albums.length ? cards(e.albums.slice(0, 6).map(a => ({ ...a, artist: null })), 'albums', 'g3') : '<div class="muted">No albums tagged</div>', allA)}</div>`;
   } else if (kind === 'album') {
     const mx = e.tracks[0]?.c || 1;
     body += sec('Tracks', rows(e.tracks.map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx));
@@ -433,7 +445,7 @@ async function route() {
   try {
     let html;
     if (page === 'overview') html = await pOverview(token);
-    else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token);
+    else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token, query);
     else if (page === 'scrobbles') html = await pScrobbles(token, query);
     else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
     else if (['artist', 'album', 'track'].includes(page)) html = await pEntity(page, +seg[1], token);

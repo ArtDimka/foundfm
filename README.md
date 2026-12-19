@@ -60,12 +60,15 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | --- | --- |
 | Overview | Totals, scrobbles over time, top artists / tracks / albums for a period (7D to All, or a year), latest scrobbles, time listened |
 | Scrobbles | Full history, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
-| Artists, Albums, Tracks | Ranked lists with bars, filter, paging |
-| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks, albums, **About** block from MusicBrainz (genres, country, label, release date, links, tracklist, credits) |
+| Artists, Albums, Tracks | Ranked lists with bars, filter, paging; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
+| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, tracklist, credits) |
 | Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
 
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still
 shows something. Times use the timezone you configure.
+
+Every search box ignores case in any script (Cyrillic, Greek, accented Latin…) and treats ё as е, so `грот`
+finds *Грот* and `черная` finds *Чёрная*.
 
 ## Edit mode
 
@@ -242,7 +245,7 @@ Run only one instance per data folder and port. `service/` is git-ignored for su
 ## Tests
 
 ```bash
-python -m unittest discover -s tests          # edit-log engine, clean-up queues, Spotify (against a fake Spotify)
+python -m unittest discover -s tests          # edit-log engine, search, clean-up queues, Spotify (fake Spotify)
 ```
 
 `tests/e2e_admin.py` exercises the admin API against a **throwaway instance**; its header explains how to start

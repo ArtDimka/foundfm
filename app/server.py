@@ -65,7 +65,7 @@ def where_clause(q, alias="s"):
 
 def like(q):
     s = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{s.casefold()}%"
+    return f"%{dbmod.fold(s)}%"
 
 
 # ---------------------------------------------------------------- API
@@ -156,7 +156,7 @@ def api_top(q):
     sql = sql.format(w=w)
     if search:
         # filter on names via a HAVING-free wrapper
-        sql = f"SELECT * FROM ({sql}) WHERE lower(name || ' ' || coalesce(artist, '')) LIKE ? ESCAPE '\\'"
+        sql = f"SELECT * FROM ({sql}) WHERE fold(name || ' ' || coalesce(artist, '')) LIKE ? ESCAPE '\\'"
         a = a + [like(search)]
     c = conn()
     stat = c.execute(f"SELECT COUNT(*) n, MAX(c) m FROM ({sql})", a).fetchone()
@@ -174,8 +174,9 @@ def api_scrobbles(q):
     search = strv(q, "q")
     w, a = where_clause(q)
     if search:
-        cond = ("(lower(t.name) LIKE ? ESCAPE '\\' OR lower(ar.name) LIKE ? ESCAPE '\\' "
-                "OR lower(coalesce(al.name,'')) LIKE ? ESCAPE '\\')")
+        cond = ("(s.track_id IN (SELECT id FROM tracks WHERE fold(name) LIKE ? ESCAPE '\\') "
+                "OR s.artist_id IN (SELECT id FROM artists WHERE fold(name) LIKE ? ESCAPE '\\') "
+                "OR s.album_id IN (SELECT id FROM albums WHERE fold(name) LIKE ? ESCAPE '\\'))")
         w = (w + " AND " + cond) if w else (" WHERE " + cond)
         a = a + [like(search)] * 3
     base = ("FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = s.artist_id "
@@ -288,9 +289,10 @@ def api_artist(eid):
     albums = [dict(x) for x in c.execute(
         "SELECT al.id, al.name, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
         "WHERE s.artist_id = ? GROUP BY al.id ORDER BY c DESC, al.name LIMIT 24", (eid,))]
-    ut = c.execute("SELECT COUNT(DISTINCT track_id) FROM scrobbles WHERE artist_id = ?", (eid,)).fetchone()[0]
+    ut, ua = c.execute("SELECT COUNT(DISTINCT track_id), COUNT(DISTINCT album_id) FROM scrobbles WHERE artist_id = ?",
+                       (eid,)).fetchone()
     return {"id": a["id"], "name": a["name"], "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
-            "rank": rank, "unique_tracks": ut, "top_tracks": tracks, "albums": albums,
+            "rank": rank, "unique_tracks": ut, "unique_albums": ua, "top_tracks": tracks, "albums": albums,
             "listened": listened(c, " WHERE s.artist_id = ?", [eid]), "mb": mb.info("artist", eid)}
 
 
@@ -334,14 +336,14 @@ def api_search(q):
     c = conn()
     artists = [dict(x) for x in c.execute(
         "SELECT a.id, a.name, COUNT(*) c FROM scrobbles s JOIN artists a ON a.id = s.artist_id "
-        "WHERE a.key LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY c DESC LIMIT 5", (p,))]
+        "WHERE fold(a.name) LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY c DESC LIMIT 5", (p,))]
     albums = [dict(x) for x in c.execute(
         "SELECT al.id, al.name, ar.name artist, COUNT(*) c FROM scrobbles s JOIN albums al ON al.id = s.album_id "
-        "JOIN artists ar ON ar.id = al.artist_id WHERE al.key LIKE ? ESCAPE '\\' GROUP BY al.id "
+        "JOIN artists ar ON ar.id = al.artist_id WHERE fold(al.name) LIKE ? ESCAPE '\\' GROUP BY al.id "
         "ORDER BY c DESC LIMIT 5", (p,))]
     tracks = [dict(x) for x in c.execute(
         "SELECT t.id, t.name, ar.name artist, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
-        "JOIN artists ar ON ar.id = t.artist_id WHERE t.key LIKE ? ESCAPE '\\' GROUP BY t.id "
+        "JOIN artists ar ON ar.id = t.artist_id WHERE fold(t.name) LIKE ? ESCAPE '\\' GROUP BY t.id "
         "ORDER BY c DESC LIMIT 5", (p,))]
     return {"artists": artists, "albums": albums, "tracks": tracks}
 
