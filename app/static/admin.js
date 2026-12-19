@@ -287,7 +287,7 @@ function deleteTracksDialog(tracks) {
     const list = d.items.map(i => `<li><span><b>${esc(i.name)}</b> <span class="muted">— ${esc(i.artist)}</span></span><span>${fmt(i.n)}</span></li>`).join('');
     $('.mb', m.el).innerHTML = `<p style="margin:0">Delete <b>${fmt(d.items.length)}</b> track${d.items.length === 1 ? '' : 's'} with all <b>${fmt(d.scrobbles)}</b> scrobbles (every year, not just the period shown)?</p>
       <ul class="del-list">${list}</ul>
-      <p class="muted" style="font-size:13px;margin:10px 0 0">Your CSV is not touched; one undo brings everything back. Scrobbles of the same track that arrive later (Spotify) are dropped as well while this edit is active.</p>`;
+      <p class="muted" style="font-size:13px;margin:10px 0 0">Your CSV is not touched; one undo brings everything back. Plays of the same track from now on are counted again as usual.</p>`;
     ok.disabled = !d.items.length;
   }).catch(e => { $('.mb', m.el).innerHTML = `<p class="rl-err" style="margin:0">${esc(e.message)}</p>`; });
 }

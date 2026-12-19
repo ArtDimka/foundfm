@@ -48,6 +48,33 @@ class TestBulkDelete(Base):
         self.assertNotIn("monster", left)
         self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles")[0][0], 7 - 2 - 1)
 
+    def test_a_play_that_comes_after_the_delete_is_a_new_play(self):
+        tid = self.ids("numb")[0]
+        (typ, payload, _), = admin.to_ops(self.c, [{"type": "hide", "track_id": tid}])
+        self.assertEqual(payload["until"], 1000)   # the newest play it had
+        op = {"id": 1, "type": typ, "payload": payload}
+        self.build([op])
+        self.assertEqual(self.q("SELECT COUNT(*) FROM tracks WHERE key = 'numb'")[0][0], 0)
+        with open(self.csv, "a", encoding="utf-8", newline="") as f:   # a later play shows up in the data
+            f.write("2000,x,Linkin Park,,Meteora,,Numb,\r\n")
+        self.build([op])
+        self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id WHERE t.key = 'numb'")[0][0], 1)
+        self.assertEqual(self.q("SELECT MIN(ts) FROM scrobbles s JOIN tracks t ON t.id = s.track_id WHERE t.key = 'numb'")[0][0], 2000)
+
+    def test_a_delete_logged_before_the_cutoff_existed_covers_what_existed_then(self):
+        import edits
+        saved = edits.EDITS_DB
+        edits.EDITS_DB = self.tmp / "edits.db"
+        try:
+            c = edits._c()
+            c.execute("INSERT INTO ops(ts, type, payload, label) VALUES (1500, 'hide', ?, 'x')",
+                      ('{"a": "linkin park", "t": "numb", "ts": null}',))
+            c.commit()
+            c.close()
+            self.assertEqual(edits.active()[0]["payload"]["until"], 1500)
+        finally:
+            edits.EDITS_DB = saved
+
 
 if __name__ == "__main__":
     unittest.main()

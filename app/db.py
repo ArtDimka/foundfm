@@ -295,7 +295,11 @@ def _hide(lib, idx, p):
     rows = idx.get((a, t))
     if not rows:
         return "skipped: track not found"
-    gone = [r for r in rows if ts is None or r[0] == ts]
+    until = p.get("until")   # a whole-track delete removes the plays that existed then, not the ones that come later
+    if ts is not None:
+        gone = [r for r in rows if r[0] == ts]
+    else:
+        gone = [r for r in rows if until is None or r[0] <= until]
     if not gone:
         return "skipped: scrobble not found"
     ids = {id(r) for r in gone}

@@ -123,8 +123,8 @@ A preview shows what will change before anything is saved. It is one undoable st
 the overview) has a checkbox. Mark any number of tracks, on one page or across pages, then press **Delete…** in the
 bar at the bottom: the confirmation lists each track with its total scrobble count (all years, not the period
 shown) and one rebuild removes them all, undoable in one click. A track page has **Delete track…** for a single
-one. Scrobbles of a deleted track that arrive later (Spotify) are dropped too while the edit is active; undo it to
-get the track back.
+one. The delete covers the plays the track has now; if you play it again later (Spotify), those
+plays are new scrobbles and show up as usual. Undo brings the deleted ones back.
 
 Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s) or
 whole tracks,

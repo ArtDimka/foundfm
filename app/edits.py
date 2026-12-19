@@ -49,8 +49,12 @@ def add(ops):
 
 def active():
     c = _c()
-    rows = [{"id": r["id"], "type": r["type"], "payload": json.loads(r["payload"])}
-            for r in c.execute("SELECT id, type, payload FROM ops WHERE undone = 0 ORDER BY id")]
+    rows = []
+    for r in c.execute("SELECT id, type, payload, ts FROM ops WHERE undone = 0 ORDER BY id"):
+        p = json.loads(r["payload"])
+        if r["type"] == "hide" and p.get("ts") is None and p.get("until") is None:
+            p["until"] = r["ts"]   # a whole-track delete made before the cut-off existed: it covers what existed when it was made
+        rows.append({"id": r["id"], "type": r["type"], "payload": p})
     c.close()
     return rows
 

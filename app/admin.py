@@ -113,7 +113,10 @@ def to_ops(c, requests):
         elif t == "hide":
             e = _track(c, int(r["track_id"]))
             ts = r.get("ts")
-            out.append(("hide", {"a": e["akey"], "t": e["key"], "ts": int(ts) if ts is not None else None},
+            payload = {"a": e["akey"], "t": e["key"], "ts": int(ts) if ts is not None else None}
+            if ts is None:   # whole track: the plays it has now; one that comes later is a new play
+                payload["until"] = c.execute("SELECT MAX(ts) FROM scrobbles WHERE track_id = ?", (e["id"],)).fetchone()[0]
+            out.append(("hide", payload,
                         f"Delete {'a scrobble of' if ts is not None else 'all scrobbles of'} “{e['name']}” ({e['artist']})"))
         elif t == "apply_suggestions":
             op = _suggestions_op(c)

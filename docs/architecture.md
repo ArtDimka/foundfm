@@ -46,7 +46,7 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 | `merge_track` | `a`, `from`, `into` |
 | `rename` | `kind`, `a`, `k`, `name`: display name only, the key stays |
 | `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
-| `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track (with `null` it is replayed at every rebuild, so later scrobbles of that track are dropped as well) |
+| `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track (with `null`, `until` = the newest play it had when the op was made: only plays up to then are dropped, later ones are new plays; ops made before `until` existed use their creation time) |
 | `relink_track` | `a`, `t`, `to: {artist: {name, mbid}, track: {name, mbid}, album: {name, mbid} | null}`: every scrobble of the track moves to that artist / track / album (existing entries, found by MBID or key, are joined and get the MBID filled in; otherwise created); the old album is dropped from those scrobbles |
 | `relink_album` | `a`, `k`, `to: {name, mbid}`, `artist: {name, mbid} | null`: the album takes that name and MBID (joining an existing one); with `artist` the album and the tracks scrobbled on it move to that artist |
 | `relink_artist` | `a`, `to: {name, mbid}`: the artist takes that name and MBID, merging into an existing artist with that MBID or name |
