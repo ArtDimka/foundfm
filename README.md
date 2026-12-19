@@ -12,7 +12,7 @@ API needs a Pro subscription. FoundFM does three things on your own machine:
   Spotify's full streaming history files, so the library keeps growing after your last Last.fm export and gaps get
   filled. Plays that are already in the export are not counted twice. See [Spotify scrobbling](#spotify-scrobbling).
 - **Fixes the history.** Merge duplicate artists, give orphan tracks an album, rename, delete a scrobble, swap an
-  image. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
+  image, replace a wrongly filed track, album or artist with the one a MusicBrainz link points at. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
   modified.
 
 - Zero dependencies: Python standard library, SQLite, plain JavaScript. No build step, no Docker.
@@ -103,8 +103,23 @@ The extra pages:
 - **Spotify**: connect Spotify, see when it last checked, and import streaming history files, see
   [Spotify scrobbling](#spotify-scrobbling).
 
-Operations: merge (artist, album, track), rename, set / clear album, delete scrobble(s), change or reset an
-artist / album image (upload, drag and drop, or a link).
+**Replace from MusicBrainz…** fixes an entry that is simply the wrong artist or title: paste the link of the right
+MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
+
+- *Track*: paste a **recording** page. The track takes MusicBrainz's title and its first credited artist, and you pick
+  the album from the recording's releases (ordinary albums, EPs and singles first, or no album). Every scrobble of
+  the track moves to that artist and album, replacing the old album. If the artist or track is already in your
+  library the scrobbles join it, otherwise it is created with its MusicBrainz id.
+- *Album*: paste a **release** or **release-group** page. The album takes MusicBrainz's title and id; if the page
+  belongs to another artist you can also move the album, with the tracks scrobbled on it, to that artist
+  (never offered for Various Artists).
+- *Artist*: paste an **artist** page. The artist takes MusicBrainz's name and id, and merges into the one already in
+  your library if there is one.
+
+A preview shows what will change before anything is saved. It is one undoable step like any other edit.
+
+Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s),
+change or reset an artist / album image (upload, drag and drop, or a link).
 
 Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of the CSV at every rebuild, so they
 survive a re-export: export again later, replace the CSV, rebuild, and your fixes apply to the new data.
@@ -164,7 +179,7 @@ uses their own app; the Client ID is not shared.
   artist, album or track. Such groups are listed first under **Clean-up → Possible duplicates**, see
   [Edit mode](#edit-mode).
 
-Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, delete) apply to
+Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, replace from MusicBrainz, delete) apply to
 them like to any other scrobble, and they survive a rebuild: the raw plays are kept in `data/spotify.db`.
 
 Limits: polling only works while FoundFM is running. 50 plays is about 2 to 3 hours of listening, so if the server
@@ -313,7 +328,7 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 ## Privacy
 
 All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
-(names and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
+(names, the MusicBrainz ids of links you paste, and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
 album names, and artist and track names of tracks without an album or after **Refresh data** on a track), and
 itunes.apple.com (artist and track names, in the same cases). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you

@@ -54,7 +54,7 @@ async function runOps(ops, okText, goto) {
     const r = await post('/api/admin/ops', { ops });
     const bad = Object.values(r.status).filter(s => s && s.startsWith('skipped'));
     done();
-    await F.reload(goto);
+    await F.reload(typeof goto === 'function' ? goto(r) : goto);
     if (bad.length) toast(`Saved, but ${bad.length} step(s) did nothing: ${esc(bad[0])}`, { warn: true, undo: r.ids });
     else toast(`${okText || 'Saved'} · ${r.seconds}s`, { undo: r.ids });
     return r;
@@ -162,6 +162,66 @@ function setAlbumDialog(trackIds, artistId, artistName, text, fromAlbumId = null
   ]);
   picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; $('#newal', m.el).value = ''; } });
 }
+function relinkDialog(kind, id, name, artist) {
+  const page = { track: 'recording', album: 'release', artist: 'artist' }[kind];
+  const now = artist ? `${esc(name)} <span class="muted">— ${esc(artist)}</span>` : esc(name);
+  let key = null, timer = null;
+  const m = modal(`Replace ${kind} from MusicBrainz`, `<p style="margin:0 0 10px">Paste the MusicBrainz link of the right ${kind} (${kind === 'artist' ? 'an' : 'a'} <b>${page}</b>${kind === 'album' ? ' or release-group' : ''} page). FoundFM looks it up and replaces <b>${now}</b> with what MusicBrainz says. Your scrobbles stay; undo restores everything.</p>
+    <div class="rl-row"><input type="text" id="rlurl" placeholder="https://musicbrainz.org/${page}/…" autocomplete="off"><button type="button" id="rlgo">Look up</button></div>
+    <div id="rlres" class="rl-res"></div>`, [
+    { label: 'Cancel', onClick: ({ close }) => { clearTimeout(timer); close(); } },
+    { label: 'Replace', cls: 'pri', onClick: async ({ close, el }) => {
+      if (!key || !$('#rlres [data-ok]', el)) return;
+      clearTimeout(timer);
+      const album = el.querySelector('input[name=rlal]:checked')?.value || null;
+      const move = !!$('#rlmove', el)?.checked;
+      close();
+      await runOps([{ type: 'relink', kind, id, key, album_mbid: album, move_artist: move }], 'Replaced from MusicBrainz',
+        r => (r.go ? `#/${r.go.kind}/${r.go.id}` : undefined));
+    } },
+  ]);
+  const go = $('#rlgo', m.el), res = $('#rlres', m.el), ok = $('.mact .pri', m.el), input = $('#rlurl', m.el);
+  ok.disabled = true;
+  const say = (html, cls = 'muted') => { res.innerHTML = `<p class="${cls}" style="margin:0">${html}</p>`; ok.disabled = true; };
+  const credit = t => (t.credit && t.credit !== (t.artist?.name ?? t.name) ? `<div class="muted" style="font-size:13px">credited as ${esc(t.credit)}</div>` : '');
+  const show = d => {
+    const t = d.to;
+    let extra = '';
+    if (kind === 'track') {
+      const al = d.albums.map((o, i) => `<label class="chk"><input type="radio" name="rlal" value="${esc(o.mbid)}" ${i === 0 && o.studio ? 'checked' : ''}> <span><b>${esc(o.name)}</b> <span class="muted">${esc([o.date.slice(0, 4), o.type].filter(Boolean).join(' · '))}</span></span></label>`).join('');
+      const none = `<label class="chk"><input type="radio" name="rlal" value="" ${d.albums[0]?.studio ? '' : 'checked'}> No album</label>`;
+      extra = `<p class="muted" style="margin:12px 0 2px;font-size:13px">Album (every scrobble of this track gets it)</p><div class="rl-albums">${al}${none}</div>
+        <p class="muted" style="margin:10px 0 0;font-size:13px">${d.artist_in_library ? `The scrobbles join “${esc(d.artist_in_library)}”, already in your library.` : `“${esc(t.artist.name)}” is new in your library.`}</p>`;
+    } else if (kind === 'album' && d.other_artist) {
+      extra = `<label class="chk"><input type="checkbox" id="rlmove" checked> Also move it (and the tracks scrobbled on it) to <b>${esc(t.artist.name)}</b></label>`;
+    } else if (kind === 'artist' && d.merges_into) {
+      extra = `<p class="muted" style="margin:10px 0 0;font-size:13px">“${esc(d.merges_into)}” is already in your library: the scrobbles merge into it.</p>`;
+    }
+    res.innerHTML = `<div class="rl-box" data-ok="1"><div class="muted" style="font-size:13px">Now</div><div>${esc(d.from.name)}${d.from.artist ? ` <span class="muted">— ${esc(d.from.artist)}</span>` : ''}</div>
+      <div class="muted" style="font-size:13px;margin-top:8px">Becomes</div><div><b>${esc(t.name)}</b>${kind === 'track' ? ` <span class="muted">— ${esc(t.artist.name)}</span>` : kind === 'album' && t.artist ? ` <span class="muted">— ${esc(t.artist.name)}</span>` : t.credit ? ` <span class="muted">(${esc(t.credit)})</span>` : ''}</div>${kind === 'artist' ? '' : credit(t)}</div>${extra}`;
+    ok.disabled = false;
+  };
+  const poll = async (t0) => {
+    if (!m.el.isConnected) return;
+    let d;
+    try { d = await F.api('/api/admin/mb-lookup', { kind, id, key }); } catch (e) { return say(esc(e.message), 'rl-err'); }
+    if (d.status === 'ok') return show(d);
+    if (d.status === 'none') return say('MusicBrainz has no such page.', 'rl-err');
+    if (d.status === 'error') return say(`Lookup failed: ${esc(d.error)}`, 'rl-err');
+    if (Date.now() - t0 > 120000) return say('MusicBrainz is busy. Try again in a minute.', 'rl-err');
+    timer = setTimeout(() => poll(t0), 1200);
+  };
+  const lookup = async () => {
+    const url = input.value.trim();
+    if (!url) return input.focus();
+    clearTimeout(timer);
+    say('Asking MusicBrainz…');
+    try { key = (await post('/api/admin/mb-lookup', { kind, url })).key; } catch (e) { return say(esc(e.message), 'rl-err'); }
+    poll(Date.now());
+  };
+  go.addEventListener('click', lookup);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
+}
 function hideDialog(trackId, ts, label) {
   modal('Delete scrobble', `<p style="margin:0">Remove this scrobble from the library?</p><p class="muted" style="margin:8px 0 0">${esc(label)}</p>
     <p class="muted" style="font-size:13px;margin:8px 0 0">Your CSV is not touched; undo brings it back.</p>`, [
@@ -200,7 +260,7 @@ async function imgDone(kind, id, fn, text) {
 function entityBar(kind, e) {
   if (!isOn()) return '';
   const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
-  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}
+  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}
     ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}
     <span class="srcs" data-kind="${kind}" data-id="${e.id}"></span></div>`;
 }
@@ -399,6 +459,7 @@ const H = {
   rename: b => renameDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   merge: b => mergeDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artistId ? +b.dataset.artistId : null),
   setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
+  relink: b => relinkDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artist),
   image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
   refresh: async b => {

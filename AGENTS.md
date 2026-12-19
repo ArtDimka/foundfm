@@ -88,7 +88,9 @@ the interface improves as it fills.
 ## 6. Do not
 
 - Do not edit `data/foundfm.db` directly; the next rebuild would discard it. Use the Clean-up / Edit mode (or
-  `/api/admin/ops` with the token) so the change is logged and undoable.
+  `/api/admin/ops` with the token: `merge`, `rename`, `set_album`, `hide`, `relink`) so the change is logged and
+  undoable. A track, album or artist filed under the wrong name is fixed with `relink` (see `POST mb-lookup` in
+  docs/architecture.md), never by hand-editing the CSV or the database.
 - Do not commit or push `data/`, `*.csv`, screenshots of the user's listening, or the contact e-mail.
 - Do not expose the server beyond `127.0.0.1`.
 

@@ -615,6 +615,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.duplicates(c, flat.get("kind", "artist"))
             elif p == "/api/admin/mb-missing":
                 res = admin.mb_missing(c, flat)
+            elif p == "/api/admin/mb-lookup":
+                res = admin.relink_preview(c, _kind(flat.get("kind")), int(flat["id"]), flat.get("key"))
             elif p == "/api/admin/pick":
                 res = admin.pick(c, flat)
             elif p == "/api/admin/history":
@@ -660,7 +662,18 @@ class Handler(BaseHTTPRequestHandler):
                 ids = edits.add(ops)
                 stats = edits.rebuild()
                 status = {i: stats["op_status"].get(i) for i in ids}
-                return self.send_json({"ok": True, "ids": ids, "status": status, "seconds": stats["seconds"]})
+                c = conn()
+                try:
+                    targets = admin.relink_targets(c, ops)
+                finally:
+                    c.close()
+                for t in targets:   # what MusicBrainz knows about the new entries (about, genres, lengths, cover)
+                    if mb.entry(t["kind"], t["id"])["status"] != "ok":
+                        refresh(t["kind"], t["id"])
+                return self.send_json({"ok": True, "ids": ids, "status": status, "seconds": stats["seconds"],
+                                       "go": targets[0] if targets else None})
+            if p == "/api/admin/mb-lookup":
+                return self.send_json({"key": admin.mb_lookup(_kind(body.get("kind")), body.get("url"))})
             if p == "/api/admin/undo":
                 if not edits.set_undone(int(body["id"]), bool(body.get("undone", True))):
                     return self.send_json({"error": "operation not found"}, 404)

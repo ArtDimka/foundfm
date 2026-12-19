@@ -304,8 +304,93 @@ def _hide(lib, idx, p):
     return None
 
 
+def _clean(name):
+    return " ".join((name or "").split())
+
+
+def _target_artist(lib, to):
+    """Key of the artist a MusicBrainz link points at: the one already carrying that MBID, else the one of that name,
+    else a new one. A missing MBID on an existing artist is filled in."""
+    name, mbid = _clean(to.get("name")), to.get("mbid") or None
+    if not name:
+        raise ValueError("artist name is empty")
+    ak = next((k for k, v in lib.artists.items() if mbid and v[1] == mbid), None) or norm(name)
+    if ak not in lib.artists:
+        lib.artists[ak] = [name, mbid]
+    elif not lib.artists[ak][1]:
+        lib.artists[ak][1] = mbid
+    return ak
+
+
+def _target_entry(table, ak, to):
+    """Key part (track / album key) of an entry of that artist for a MusicBrainz name + MBID; created when missing."""
+    name, mbid = _clean(to.get("name")), to.get("mbid") or None
+    if not name:
+        raise ValueError("name is empty")
+    k = next((k[1] for k, v in table.items() if k[0] == ak and mbid and v[1] == mbid), None) or norm(name)
+    if (ak, k) not in table:
+        table[(ak, k)] = [name, mbid]
+    elif not table[(ak, k)][1]:
+        table[(ak, k)][1] = mbid
+    return k
+
+
+def _move_rows(idx, rows, ak, tk, alk=False):
+    """Point scrobble rows at another artist / track (and album unless alk is False), keeping the index in step."""
+    for r in list(rows):
+        idx[(r[1], r[3])] = [x for x in idx.get((r[1], r[3]), []) if x is not r]
+        r[1], r[3] = ak, tk
+        if alk is not False:
+            r[2] = alk
+        idx.setdefault((ak, tk), []).append(r)
+
+
+def _relink_track(lib, idx, p):
+    a, t, to = p["a"], p["t"], p["to"]
+    rows = idx.get((a, t))
+    if not rows or (a, t) not in lib.tracks:
+        return "skipped: track not found"
+    ak = _target_artist(lib, to["artist"])
+    tk = _target_entry(lib.tracks, ak, to["track"])
+    alk = _target_entry(lib.albums, ak, to["album"]) if to.get("album") else None
+    _move_rows(idx, rows, ak, tk, alk)   # the old album belongs to the old artist: every scrobble gets the new one
+    return None
+
+
+def _relink_artist(lib, idx, p):
+    a, to = p["a"], p["to"]
+    if a not in lib.artists:
+        return "skipped: artist not found"
+    ak = _target_artist(lib, to)
+    if ak == a:
+        lib.artists[a][0] = _clean(to["name"])
+        return None
+    return _merge_artist(lib, idx, {"from": a, "into": ak})   # the target is new or existing: everything moves over
+
+
+def _relink_album(lib, idx, p):
+    a, k, to = p["a"], p["k"], p["to"]
+    rows = [r for r in lib.rows if r[1] == a and r[2] == k]
+    if (a, k) not in lib.albums or not rows:
+        return "skipped: album not found"
+    ak = _target_artist(lib, p["artist"]) if p.get("artist") else a
+    alk = _target_entry(lib.albums, ak, to)
+    if ak == a:
+        for r in rows:
+            r[2] = alk
+        lib.albums[(a, alk)][0] = _clean(to["name"])
+        return None
+    for tk in {r[3] for r in rows}:   # the album moves to another artist together with the tracks scrobbled on it
+        mine = [r for r in rows if r[3] == tk]
+        name = lib.tracks[(a, tk)]
+        ntk = _target_entry(lib.tracks, ak, {"name": name[0], "mbid": name[1]})
+        _move_rows(idx, mine, ak, ntk, alk)
+    return None
+
+
 HANDLERS = {"merge_artist": _merge_artist, "merge_album": _merge_album, "merge_track": _merge_track,
-            "rename": _rename, "set_album": _set_album, "hide": _hide}
+            "rename": _rename, "set_album": _set_album, "hide": _hide, "relink_track": _relink_track,
+            "relink_artist": _relink_artist, "relink_album": _relink_album}
 
 
 def apply_ops(lib: Lib, ops: list) -> dict:

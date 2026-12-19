@@ -108,6 +108,8 @@ def to_ops(c, requests):
                 raise Bad("unknown kind")
         elif t == "set_album":
             out.append(_set_album_op(c, r))
+        elif t == "relink":
+            out.append(_relink_op(c, r))
         elif t == "hide":
             e = _track(c, int(r["track_id"]))
             ts = r.get("ts")
@@ -153,6 +155,169 @@ def _set_album_op(c, r):
             it["from_al"] = frm["key"]
         label = f"Move {who} from “{frm['name']}” to “{name}”" if name else f"Remove album “{frm['name']}” from {who}"
     return "set_album", {"items": items, "scope": scope}, label
+
+
+# ---------------------------------------------------------------- Replace from MusicBrainz
+# The user pastes a MusicBrainz page; the entity is replaced by what that page says (name, artist, album, MBID).
+_PAGES = {"artist": ("artist",), "album": ("release", "release-group"), "track": ("recording",)}
+VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
+
+
+def mb_lookup(kind, text):
+    """Start the lookup of a pasted MusicBrainz link (in the MusicBrainz queue, so 1 request/s holds). -> its key."""
+    if not mb.STATE.get("enabled_worker"):
+        raise Bad("MusicBrainz lookups are off")
+    try:
+        mtype, mbid = mb.parse_url(text)
+    except ValueError as e:
+        raise Bad(str(e))
+    pages = _PAGES[kind]
+    if mtype is None:
+        mtype = pages[0]
+    elif mtype not in pages:
+        raise Bad(f"That is a MusicBrainz {mtype} page; for a {kind} paste a {' or '.join(pages)} link")
+    return mb.lookup(mtype, mbid)
+
+
+def _primary(credit):
+    """The first credited artist of a MusicBrainz artist-credit -> {name, mbid} (guests stay in the title's world)."""
+    for cr in credit or []:
+        a = cr.get("artist") or {}
+        if a.get("id"):
+            return {"name": a.get("name") or cr.get("name"), "mbid": a["id"]}
+    return None
+
+
+def _credit_text(credit):
+    return "".join((cr.get("name") or "") + (cr.get("joinphrase") or "") for cr in credit or [])
+
+
+def _release_options(rec):
+    """The releases of a recording as album choices: ordinary albums, then EPs, then singles, then the rest; earliest first."""
+    opts = []
+    for r in rec.get("releases") or []:
+        rg = r.get("release-group") or {}
+        typ = " + ".join(t for t in [rg.get("primary-type"), *(rg.get("secondary-types") or [])] if t)
+        opts.append({"mbid": r["id"], "name": r.get("title") or "", "date": r.get("date") or "", "type": typ,
+                     "studio": bool(mb._studio(r)), "official": r.get("status") == "Official"})
+    kind_rank = {"Album": 0, "EP": 1, "Single": 2}   # the album a track belongs to beats the single that preceded it
+    opts.sort(key=lambda o: (not o["studio"], kind_rank.get(o["type"], 3), not o["official"], o["date"] or "9999", o["name"]))
+    seen, out = set(), []
+    for o in opts:
+        k = (mb.album_key(o["name"]), o["type"])
+        if k not in seen:
+            seen.add(k)
+            out.append(o)
+    return out[:20]
+
+
+def _target(kind, mtype, d):
+    """MusicBrainz answer -> what the entity becomes: {name, mbid, artist: {name, mbid} | None, credit}."""
+    if kind == "artist":
+        return {"name": d.get("name") or "", "mbid": d["id"], "artist": None, "credit": d.get("disambiguation") or ""}
+    credit = d.get("artist-credit")
+    if kind == "album" and mtype == "release-group":
+        rels = [r for r in d.get("releases") or [] if r.get("status") == "Official"] or d.get("releases") or []
+        if not rels:
+            raise Bad("That release group has no releases")
+        mbid = sorted(rels, key=lambda r: r.get("date") or "9999")[0]["id"]
+    else:
+        mbid = d["id"]
+    return {"name": d.get("title") or "", "mbid": mbid, "artist": _primary(credit), "credit": _credit_text(credit)}
+
+
+def _answer(key, ready=True):
+    st = mb.adhoc(key or "")
+    if st is None:
+        raise Bad("That MusicBrainz answer expired, paste the link again")
+    if ready and st["status"] != "ok":
+        raise Bad("MusicBrainz has not answered for that link yet")
+    return st
+
+
+def relink_preview(c, kind, eid, key):
+    """The state of a lookup started by mb_lookup and, once it is in, what the replacement would do."""
+    st = _answer(key, ready=False)
+    if st["status"] != "ok":
+        return {"status": st["status"], "error": st.get("error")}
+    t = _target(kind, key.split(":")[0], st["data"])
+    if not t["name"]:
+        raise Bad("MusicBrainz sent no name for that page")
+    out = {"status": "ok", "to": t}
+    if kind == "artist":
+        e = _artist(c, eid)
+        out["from"] = {"name": e["name"]}
+        hit = c.execute("SELECT id, name FROM artists WHERE (mbid = ? OR key = ?) AND id != ?",
+                        (t["mbid"], dbmod.norm(t["name"]), eid)).fetchone()
+        out["merges_into"] = hit["name"] if hit else None
+    elif kind == "album":
+        e = _album(c, eid)
+        out["from"] = {"name": e["name"], "artist": e["artist"]}
+        cur_mbid = c.execute("SELECT mbid FROM artists WHERE id = ?", (e["artist_id"],)).fetchone()[0]
+        a = t["artist"]
+        out["other_artist"] = bool(a and a["mbid"] != VARIOUS_ARTISTS and a["mbid"] != cur_mbid
+                                   and dbmod.norm(a["name"]) != dbmod.norm(e["artist"]))
+    else:
+        e = _track(c, eid)
+        out["from"] = {"name": e["name"], "artist": e["artist"]}
+        out["albums"] = _release_options(st["data"])
+        a = t["artist"]
+        hit = a and c.execute("SELECT name FROM artists WHERE mbid = ? OR key = ?", (a["mbid"], dbmod.norm(a["name"]))).fetchone()
+        out["artist_in_library"] = hit["name"] if hit else None
+    return out
+
+
+def _relink_op(c, r):
+    kind = r.get("kind")
+    if kind not in _PAGES:
+        raise Bad("unknown kind")
+    eid, key = int(r["id"]), r.get("key")
+    t = _target(kind, (key or ":").split(":")[0], _answer(key)["data"])
+    if not t["name"]:
+        raise Bad("MusicBrainz sent no name for that page")
+    if kind == "artist":
+        e = _artist(c, eid)
+        return ("relink_artist", {"a": e["key"], "to": {"name": t["name"], "mbid": t["mbid"]}},
+                f"Replace artist “{e['name']}” with “{t['name']}” (MusicBrainz)")
+    if kind == "album":
+        e = _album(c, eid)
+        move = bool(r.get("move_artist")) and t["artist"]
+        return ("relink_album", {"a": e["akey"], "k": e["key"], "to": {"name": t["name"], "mbid": t["mbid"]},
+                                 "artist": t["artist"] if move else None},
+                f"Replace album “{e['name']}” ({e['artist']}) with “{t['name']}” (MusicBrainz)")
+    e = _track(c, eid)
+    if not t["artist"]:
+        raise Bad("MusicBrainz sent no artist for that recording")
+    album = None
+    if r.get("album_mbid"):
+        album = next((o for o in _release_options(_answer(key)["data"]) if o["mbid"] == r["album_mbid"]), None)
+        if not album:
+            raise Bad("that album is not one of the recording's releases")
+    return ("relink_track", {"a": e["akey"], "t": e["key"],
+                             "to": {"artist": t["artist"], "track": {"name": t["name"], "mbid": t["mbid"]},
+                                    "album": {"name": album["name"], "mbid": album["mbid"]} if album else None}},
+            f"Replace track “{e['name']}” ({e['artist']}) with “{t['name']}” by {t['artist']['name']} (MusicBrainz)")
+
+
+def relink_targets(c, ops):
+    """After the rebuild: the library entities the relink ops produced, [{kind, id}] (the replaced one first)."""
+    out = []
+    for typ, p, _ in ops:
+        if typ == "relink_track":
+            want = [("track", "tracks", p["to"]["track"]["mbid"]), ("artist", "artists", p["to"]["artist"]["mbid"])]
+            if p["to"].get("album"):
+                want.append(("album", "albums", p["to"]["album"]["mbid"]))
+        elif typ == "relink_album":
+            want = [("album", "albums", p["to"]["mbid"])]
+        elif typ == "relink_artist":
+            want = [("artist", "artists", p["to"]["mbid"])]
+        else:
+            continue
+        for kind, table, mbid in want:
+            r = c.execute(f"SELECT id FROM {table} WHERE mbid = ?", (mbid,)).fetchone()
+            if r:
+                out.append({"kind": kind, "id": r[0]})
+    return out
 
 
 # ---------------------------------------------------------------- queues: tracks without album

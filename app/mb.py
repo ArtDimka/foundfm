@@ -45,6 +45,10 @@ _recent = collections.deque(maxlen=12)
 _prio = collections.deque()
 _bulk = collections.deque()   # bulk refreshes (request(..., bulk=True)): after the manual ones, before the harvest
 _prio_cv = threading.Condition()
+# One-off lookups of a MusicBrainz page the user pasted (Replace from MusicBrainz): served before everything else.
+_adhoc = collections.deque()
+ADHOC = collections.OrderedDict()   # "type:mbid" -> {status: pending | ok | none | error, data, error, ts}
+ADHOC_KEEP = 600                    # seconds an answer stays usable
 AFTER_REFRESH = []   # callbacks(kind, local_id) run after a refresh is stored (the server re-fetches the image)
 
 
@@ -424,6 +428,62 @@ def _lookup(out, kind, lid, name, artist, mbid, album):
     STATE["processed"] += 1
 
 
+_MBID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_URL = re.compile(rf"musicbrainz\.org/(artist|release-group|release|recording)/({_MBID})", re.I)
+LOOKUP_INC = {"artist": "aliases", "release": "artist-credits release-groups",
+              "release-group": "artist-credits releases", "recording": "artist-credits releases release-groups"}
+
+
+def parse_url(text):
+    """A MusicBrainz page link (or a bare MBID) -> (type, mbid); type is None for a bare MBID."""
+    s = (text or "").strip()
+    m = _URL.search(s)
+    if m:
+        return m.group(1).lower(), m.group(2).lower()
+    if re.fullmatch(_MBID, s, re.I):
+        return None, s.lower()
+    raise ValueError("That is not a MusicBrainz link (artist, release, release-group or recording page)")
+
+
+def lookup(mtype, mbid):
+    """Queue a one-off lookup ahead of everything else (same thread, same _get: 1 req/s holds). -> its key in ADHOC."""
+    key = f"{mtype}:{mbid}"
+    with _prio_cv:
+        hit = ADHOC.get(key)
+        if hit and (hit["status"] == "pending" or (hit["status"] == "ok" and time.time() - hit["ts"] < ADHOC_KEEP)):
+            return key
+        ADHOC[key] = {"status": "pending", "ts": time.time()}
+        while len(ADHOC) > 40:
+            ADHOC.popitem(last=False)
+        _adhoc.append((mtype, mbid))
+        _prio_cv.notify()
+    return key
+
+
+def adhoc(key):
+    """-> the lookup's state (a copy), or None when it was never asked for or has expired."""
+    with _prio_cv:
+        hit = ADHOC.get(key)
+        if hit and hit["status"] != "pending" and time.time() - hit["ts"] > ADHOC_KEEP:
+            return None
+        return dict(hit) if hit else None
+
+
+def _serve_adhoc():
+    while True:
+        with _prio_cv:
+            if not _adhoc:
+                return
+            mtype, mbid = _adhoc.popleft()
+        try:
+            d = _get(f"{mtype}/{mbid}", {"inc": LOOKUP_INC[mtype]})
+            res = {"status": "ok", "data": d} if d else {"status": "none"}
+        except Exception as e:
+            res = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+        with _prio_cv:
+            ADHOC[f"{mtype}:{mbid}"] = {**res, "ts": time.time()}
+
+
 def request(kind, lid, bulk=False):
     """Queue one entity for a fresh lookup, ahead of the harvest. Manual requests go before bulk ones.
     -> its place in the queue (1 = next)."""
@@ -451,6 +511,7 @@ def queued(kind, lid):
 
 def _drain(out, done):
     while True:
+        _serve_adhoc()
         with _prio_cv:
             src = _prio if _prio else _bulk if _bulk else None
             if src is None:
@@ -495,7 +556,7 @@ def worker():
     STATE.update(running=False, current=None)
     while True:  # harvest finished: keep serving refresh requests
         with _prio_cv:
-            while not _prio and not _bulk:
+            while not _prio and not _bulk and not _adhoc:
                 _prio_cv.wait()
         _drain(out, done)
         STATE["current"] = None

@@ -47,6 +47,9 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 | `rename` | `kind`, `a`, `k`, `name`: display name only, the key stays |
 | `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
 | `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track |
+| `relink_track` | `a`, `t`, `to: {artist: {name, mbid}, track: {name, mbid}, album: {name, mbid} | null}`: every scrobble of the track moves to that artist / track / album (existing entries, found by MBID or key, are joined and get the MBID filled in; otherwise created); the old album is dropped from those scrobbles |
+| `relink_album` | `a`, `k`, `to: {name, mbid}`, `artist: {name, mbid} | null`: the album takes that name and MBID (joining an existing one); with `artist` the album and the tracks scrobbled on it move to that artist |
+| `relink_artist` | `a`, `to: {name, mbid}`: the artist takes that name and MBID, merging into an existing artist with that MBID or name |
 
 The UI speaks ids; `admin.to_ops` translates them to keys and writes a human label. An op is never deleted:
 **undo** sets `undone = 1` and rebuilds, **redo** clears it. Each rebuild stores every op's outcome
@@ -80,8 +83,19 @@ host).
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
-`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`; `GET no-album`, `compilations`, `duplicates`,
-`mb-missing`, `pick`, `history`, `sources`.
+`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`; `GET no-album`, `compilations`,
+`duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`.
+
+**Replace from MusicBrainz.** `POST mb-lookup {kind, url}` parses a pasted MusicBrainz link (`mb.parse_url`: artist,
+release, release-group or recording page, or a bare MBID; the page type must fit `kind`) and queues a one-off lookup
+in the MusicBrainz worker (`mb.lookup`, answers kept 10 minutes in `mb.ADHOC`). It goes through the same `_get` as
+everything else and is served before the refresh queues, so the one-request-a-second rule holds. It returns a `key`;
+`GET mb-lookup?kind=&id=&key=` answers `pending`, `none`, `error` or `ok` with the preview (current entry, what it
+becomes, the album choices of a recording, whether an album page names another artist, whether the artist is
+already in the library). `POST ops {type: "relink", kind, id, key, album_mbid?, move_artist?}` turns the cached
+answer into a `relink_*` op (`admin._relink_op`), so the client never sends names. After the rebuild the new entries
+are queued for a normal MusicBrainz refresh (about, genres, lengths, cover) and the response carries `go`, the new
+entity the UI navigates to.
 
 `GET sources?kind=&id=` lists per source (`mb`, `img` for artists / albums, `deezer` and `itunes` for tracks) a status
 (`ok`, `none` = asked and nothing found, `missing` = not asked yet, `custom` image, `off`), the check date, a detail
@@ -210,6 +224,8 @@ titles are matched with letters and digits only, without "feat. …" / "п.у. �
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
 
-In edit mode the entity header (`entityBar`) ends with the source labels from `GET /api/admin/sources` and the
+In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
+albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,
+Replace), and ends with the source labels from `GET /api/admin/sources` and the
 **Refresh data** button; while anything is queued the labels poll every 3 s and the page reloads (with a fresh image
 URL) once the refresh is stored.
