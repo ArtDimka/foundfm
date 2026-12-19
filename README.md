@@ -67,8 +67,8 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still
 shows something. Times use the timezone you configure.
 
-Every search box ignores case in any script (Cyrillic, Greek, accented Latin…) and treats ё as е, so `грот`
-finds *Грот* and `черная` finds *Чёрная*.
+Every search box ignores case in any script (Cyrillic, Greek, accented Latin…) and treats ё as е, so `море`
+finds *Море* and `зеленый` finds *Зелёный*.
 
 ## Edit mode
 
@@ -93,7 +93,8 @@ The extra pages:
     scrobbles under the compilation move.
   - *Possible duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
     very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
-    "(Deluxe Edition)"). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
+    "(Deluxe Edition)"), and names MusicBrainz resolved to the same entry (an old band name or alias, a
+    transliteration). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
     preselected unless it only adds such a tag. Pick the right spelling and mark groups for merging (one by one or
     **Mark all**), then **Apply selected** merges every marked group in one rebuild, undoable in one click. Nothing is
     merged without that click; "Not duplicates" hides a group.
@@ -186,6 +187,9 @@ items first, and is resumable.
 - *Time listened* is the sum of the known track lengths, extrapolated for tracks not looked up yet, and labelled
   as an estimate.
 - Raw answers are stored compressed in `data/mb.db`.
+- Names are matched, not just searched: an artist is found under an old name or alias, and albums and tracks are
+  searched by the artist's MusicBrainz id, so a release credited as "Old Name", "A, B & C" or "A feat. B" still
+  counts. A track whose album is already known is taken from that album's tracklist.
 - A song usually exists as several MusicBrainz *recordings* (studio, live, remaster, a compilation edit). FoundFM
   takes the one released on the album you scrobbled, else one on an ordinary album / EP / single, so lengths and
   the *About* block belong to the version you listened to. Lookups made before December 2026 picked the first hit

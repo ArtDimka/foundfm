@@ -24,18 +24,18 @@ def rec(i, title, releases, score=100, length=None):
 
 
 class PickRecording(unittest.TestCase):
-    LIVE = rec("live", "Звезда", [("Русский подорожник", "Album", ["Live"])], length=1)
-    COMP = rec("comp", "Звезда", [("100 Hits", "Album", ["Compilation"])], length=1)
-    STUDIO = rec("studio", "Звезда", [("Песни о любви и смерти", "Album", [])], score=95)
+    LIVE = rec("live", "Star Song", [("Live in Town", "Album", ["Live"])], length=1)
+    COMP = rec("comp", "Star Song", [("100 Hits", "Album", ["Compilation"])], length=1)
+    STUDIO = rec("studio", "Star Song", [("First Album", "Album", [])], score=95)
 
     def test_scrobbled_album_wins(self):
-        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Звезда", "Песни о Любви и Смерти"), "studio")
+        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Star Song", "First Album"), "studio")
 
     def test_studio_release_beats_live_and_compilation_without_album(self):
-        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Звезда", None), "studio")
+        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Star Song", None), "studio")
 
     def test_title_and_score_still_required(self):
-        self.assertIsNone(mb.pick_recording([rec("x", "Other", []), rec("y", "Звезда", [], score=80)], "Звезда"))
+        self.assertIsNone(mb.pick_recording([rec("x", "Other", []), rec("y", "Star Song", [], score=80)], "Star Song"))
 
     def test_album_key(self):
         self.assertEqual(mb.album_key("Meteora (Bonus Edition)"), mb.album_key("Meteora"))
@@ -49,29 +49,133 @@ class PickRecording(unittest.TestCase):
         def fake_get(path, params):
             calls.append(path)
             if path == "recording/lastfm":
-                return rec("lastfm", "Звезда", [("Русский подорожник", "Album", ["Live"])])
+                return rec("lastfm", "Star Song", [("Live in Town", "Album", ["Live"])])
             if path == "recording":
                 return {"recordings": [self.LIVE, self.STUDIO]}
-            return rec(path.split("/")[1], "Звезда", [("Песни о любви и смерти", "Album", [])])
-        with mock.patch.object(mb, "_get", fake_get):
-            used, d = mb.fetch("track", "Звезда", "25/17", "lastfm", "Песни о Любви и Смерти")
+            return rec(path.split("/")[1], "Star Song", [("First Album", "Album", [])])
+        with mock.patch.object(mb, "_get", fake_get), mock.patch.object(mb, "artist_mbid", lambda a: None), \
+                mock.patch.object(mb, "album_mbid", lambda al, ar: (None, None)):
+            used, d = mb.fetch("track", "Star Song", "Band", "lastfm", "First Album")
         self.assertEqual(used, "studio")
         self.assertEqual(calls, ["recording/lastfm", "recording", "recording/studio"])
 
 
+class Matching(unittest.TestCase):
+    """Searches by the artist's MusicBrainz id, aliases, tracklists; no network (_get is replaced)."""
+
+    def run_fetch(self, kind, name, artist, album, answers, arid="A1", release=None):
+        calls = []
+
+        def fake_get(path, params):
+            calls.append((path, params.get("query")))
+            return answers(path, params)
+        with mock.patch.object(mb, "_get", fake_get), mock.patch.object(mb, "artist_mbid", lambda a: arid), \
+                mock.patch.object(mb, "album_mbid", lambda al, ar: (None, release)):
+            used, _d = mb.fetch(kind, name, artist, None, album)
+        return used, calls
+
+    def test_artist_found_by_alias(self):
+        hit = {"id": "A1", "name": "Band", "sort-name": "Band", "aliases": [{"name": "Old Band Name"}]}
+        used, calls = self.run_fetch("artist", "Old Band Name", "", None,
+                                     lambda p, q: {"artists": [hit]} if p == "artist" else {"id": "A1"})
+        self.assertEqual(used, "A1")
+        self.assertNotIn('artist:"', calls[0][1])   # free text, so aliases count
+
+    def test_artist_found_by_credited_name(self):
+        hit = {"id": "A1", "score": 100, "name": "Band", "sort-name": "Band", "aliases": []}
+
+        def answers(p, q):
+            if p == "artist":
+                return {"artists": [hit]}
+            if p == "recording":
+                return {"recordings": [{"title": "x", "artist-credit": [{"name": "Credit Name"}]}]}
+            return {"id": "A1"}
+        used, _ = self.run_fetch("artist", "Credit Name", "", None, answers)
+        self.assertEqual(used, "A1")
+
+    def test_feat_artist_resolves_to_main_artist(self):
+        hit = {"id": "S1", "name": "Singer", "sort-name": "Singer"}
+        used, _ = self.run_fetch("artist", "Singer (feat. Guest)", "", None,
+                                 lambda p, q: {"artists": [hit]} if p == "artist" else {"id": "S1"})
+        self.assertEqual(used, "S1")
+
+    def test_track_by_artist_id_with_other_credit_and_rework_suffix(self):
+        rec = {"id": "R1", "score": 38, "title": "Some Song (Rework)", "releases": [{"title": "20"}]}
+        used, calls = self.run_fetch("track", "Some Song - Rework", "Some Band", None,
+                                     lambda p, q: {"recordings": [rec]} if p == "recording" else {"id": "R1"})
+        self.assertEqual(used, "R1")
+        self.assertIn("arid:A1", calls[0][1])
+        self.assertNotIn('"', calls[0][1])
+
+    def test_feat_in_title(self):
+        recs = [{"id": "R2", "score": 100, "title": "Shake", "releases": [{"title": "Debut"}]}]
+        used, _ = self.run_fetch("track", "Shake (feat. Guest Two)", "Lead", None,
+                                 lambda p, q: {"recordings": recs} if p == "recording" else {"id": "R2"})
+        self.assertEqual(used, "R2")
+
+    def test_guest_in_title_picks_that_version(self):
+        one = {"id": "B", "score": 100, "title": "Shake", "releases": [{"title": "Shake"}],
+                 "artist-credit": [{"name": "Lead"}, {"name": "Guest One"}]}
+        two = {"id": "T", "score": 100, "title": "Shake", "releases": [{"title": "Shake"}],
+                 "artist-credit": [{"name": "Lead"}, {"name": "Guest Two"}]}
+        self.assertEqual(mb.pick_recording([one, two], "Shake (feat. Guest Two)",
+                                           "Shake (feat. Guest Two) - Single"), "T")
+
+    def test_namesake_artists_resolved_by_top_track(self):
+        a = {"id": "E-other", "name": "Echo", "sort-name": "Echo"}
+        b = {"id": "E-band", "name": "Echo", "sort-name": "Echo"}
+
+        def answers(p, q):
+            if p == "artist":
+                return {"artists": [a, b]}
+            if p == "recording":
+                return {"recordings": [{"title": "Known Hit"}]} if "E-band" in q["query"] else {"recordings": []}
+            return {"id": "E-band"}
+        with mock.patch.object(mb, "_top_tracks", lambda artist, n: ["Known Hit"]):
+            used, _ = self.run_fetch("artist", "Echo", "", None, answers)
+        self.assertEqual(used, "E-band")
+
+    def test_track_from_album_tracklist_needs_no_search(self):
+        release = {"media": [{"tracks": [{"title": "Track", "recording": {"id": "R3", "title": "Track"}}]}]}
+        used, calls = self.run_fetch("track", "Track", "Band", "Second Album", lambda p, q: {"id": "R3"},
+                                     release=release)
+        self.assertEqual(used, "R3")
+        self.assertEqual(calls, [("recording/R3", None)])
+
+    def test_album_by_artist_id(self):
+        rels = [{"id": "X", "title": "Third Album (Live)"}, {"id": "L1", "title": "Third Album"}]
+        used, calls = self.run_fetch("album", "Third Album", "Band", None,
+                                     lambda p, q: {"releases": rels} if p == "release" else {"id": "L1"})
+        self.assertEqual(used, "L1")
+        self.assertIn("arid:A1", calls[0][1])
+
+    def test_other_title_is_never_taken(self):
+        recs = [{"id": "R4", "score": 100, "title": "Track 2", "releases": []}]
+        used, _ = self.run_fetch("track", "Track", "Band", None,
+                                 lambda p, q: {"recordings": recs} if p == "recording" else {"id": "R4"})
+        self.assertIsNone(used)
+
+
 class Base(unittest.TestCase):
-    ROWS = [(1000, "Skillet", "Hits Collection", "Hero"), (990, "Skillet", "Hits Collection", "Hero"),
-            (980, "Skillet", "Awake", "Hero"), (970, "Skillet", "Hits Collection", "Monster"),
-            (960, "Skillet", "", "Awake and Alive"), (950, "Skillet", "", "Lucy")]
+    ROWS = [(1000, "Artist A", "Greatest Hits", "Hero"), (990, "Artist A", "Greatest Hits", "Hero"),
+            (980, "Artist A", "Awake", "Hero"), (970, "Artist A", "Greatest Hits", "Monster"),
+            (960, "Artist A", "", "Awake and Alive"), (950, "Artist A", "", "Lucy")]
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="foundfm-test-"))
         self.csv = self.tmp / "in.csv"
+        self.setUp_csv()
+        self._setup_paths()
+
+    def setUp_csv(self):
         with open(self.csv, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             w.writerow(["uts", "utc_time", "artist", "artist_mbid", "album", "album_mbid", "track", "track_mbid"])
             for ts, ar, al, tr in self.ROWS:
                 w.writerow([ts, "x", ar, "", al, "", tr, ""])
+
+    def _setup_paths(self):
+        admin._dup_cache.clear()
         self.saved = (db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB)
         db.DATA, db.DB_PATH, db.IDS_DB = self.tmp, self.tmp / "lib.db", self.tmp / "ids.db"
         db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB = (self.tmp / "spotify.db", self.tmp / "mb.db", self.tmp / "mb.db",
@@ -105,11 +209,11 @@ class Compilations(Base):
     def test_move_only_the_compilation_scrobbles(self):
         self.build()
         al = self.ids("albums")
-        self.store_mb("album", al["Hits Collection"], {"title": "Hits Collection",
+        self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits",
                                                        "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}})
         tr = self.ids("tracks")
         self.store_mb("track", tr["Monster"], {"title": "Monster", "releases": [
-            {"title": "Hits Collection", "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}},
+            {"title": "Greatest Hits", "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}},
             {"title": "Monster", "release-group": {"primary-type": "Single", "secondary-types": [], "first-release-date": "2009"}},
             {"title": "Awake", "release-group": {"title": "Awake", "primary-type": "Album", "secondary-types": [], "first-release-date": "2009-08-25"}}]})
         c = db.connect()
@@ -118,7 +222,7 @@ class Compilations(Base):
         self.assertEqual(got["Hero"], (2, ("Awake", "other scrobbles of this track")))
         self.assertEqual(got["Monster"], (1, ("Awake", "MusicBrainz: original release")))  # Album beats the Single
         ops = admin.to_ops(c, [{"type": "set_album", "tracks": [tr["Hero"]], "album_id": al["Awake"],
-                                "from_album_id": al["Hits Collection"]}])
+                                "from_album_id": al["Greatest Hits"]}])
         c.close()
         self.build([{"id": 1, "type": ops[0][0], "payload": ops[0][1]}])
         c = sqlite3.connect(db.DB_PATH)
@@ -137,7 +241,7 @@ class Compilations(Base):
 class MbMissing(Base):
     def test_every_kind_lists(self):
         self.build()
-        ids = {"artist": self.ids("artists")["Skillet"], "album": self.ids("albums")["Awake"],
+        ids = {"artist": self.ids("artists")["Artist A"], "album": self.ids("albums")["Awake"],
                "track": self.ids("tracks")["Hero"]}
         for kind, lid in ids.items():
             self.store_mb(kind, lid, None)
@@ -148,6 +252,30 @@ class MbMissing(Base):
                 self.assertEqual([i["id"] for i in d["items"]], [lid], kind)
         finally:
             c.close()
+
+
+class SameMbid(Base):
+    def test_artists_sharing_a_musicbrainz_id_are_grouped(self):
+        self.ROWS = self.ROWS + [(940, "Old Band Name", "", "Track"), (930, "Band", "", "Track")]
+        self.setUp_csv()
+        self.build()
+        ar = self.ids("artists")
+        self.store_mb("artist", ar["Old Band Name"], {"name": "Band"})
+        c = sqlite3.connect(mb.MB_DB)
+        c.execute("UPDATE mb_raw SET mbid = 'A1' WHERE local_id = ?", (ar["Old Band Name"],))
+        c.commit()
+        c.close()
+        self.store_mb("artist", ar["Band"], {"name": "Band"})
+        c = sqlite3.connect(mb.MB_DB)
+        c.execute("UPDATE mb_raw SET mbid = 'A1' WHERE kind = 'artist' AND local_id = ?", (ar["Band"],))
+        c.commit()
+        c.close()
+        c = db.connect()
+        groups = admin._compute_duplicates(c, "artist")
+        c.close()
+        g = [g for g in groups if g["why"] == "same MusicBrainz entry"]
+        self.assertEqual(len(g), 1)
+        self.assertEqual({m["name"] for m in g[0]["members"]}, {"Old Band Name", "Band"})
 
 
 class ExternalVotes(Base):
@@ -175,13 +303,13 @@ class ExternalVotes(Base):
         self.assertEqual([it["t"] for it in op[1]["items"]], ["awake and alive"])  # the lone iTunes hit is left out
 
     def test_deezer_and_itunes_parsing(self):
-        dz = {"data": [{"title": "Hero (Remastered)", "artist": {"name": "Skillet"}, "album": {"title": "Awake", "id": 1}},
-                       {"title": "Hero", "artist": {"name": "Skillet"}, "album": {"title": "Awake", "id": 2}, "isrc": "X"}]}
-        it = {"results": [{"artistName": "Skillet", "trackName": "Hero", "collectionName": "Now 30", "collectionArtistName": "Various Artists"},
-                          {"artistName": "Skillet", "trackName": "Hero", "collectionName": "Awake"}]}
+        dz = {"data": [{"title": "Hero (Remastered)", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 1}},
+                       {"title": "Hero", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 2}, "isrc": "X"}]}
+        it = {"results": [{"artistName": "Artist A", "trackName": "Hero", "collectionName": "Now 30", "collectionArtistName": "Various Artists"},
+                          {"artistName": "Artist A", "trackName": "Hero", "collectionName": "Awake"}]}
         with mock.patch.object(ext, "_get", lambda source, url: dz if source == "deezer" else it):
-            self.assertEqual(ext.deezer("Skillet", "Hero")["album"], "Awake")
-            self.assertEqual(ext.itunes("Skillet", "Hero")["album"], "Awake")
+            self.assertEqual(ext.deezer("Artist A", "Hero")["album"], "Awake")
+            self.assertEqual(ext.itunes("Artist A", "Hero")["album"], "Awake")
             self.assertIsNone(ext.deezer("Other", "Hero"))
 
 
@@ -207,8 +335,8 @@ class RefreshQueue(Base):
                 out.close()
         finally:
             mb.AFTER_REFRESH.pop()
-        # the track's album = the one it has most scrobbles with (2x Hits Collection vs 1x Awake)
-        self.assertEqual(seen, [("track", "Hero", "Hits Collection"), ("album", "Awake", None)])
+        # the track's album = the one it has most scrobbles with (2x Greatest Hits vs 1x Awake)
+        self.assertEqual(seen, [("track", "Hero", "Greatest Hits"), ("album", "Awake", None)])
         self.assertEqual(refreshed, [("track", tr["Hero"]), ("album", al["Awake"])])
         self.assertIsNone(mb.queued("track", tr["Hero"]))
         self.assertEqual(mb.entry("track", tr["Hero"])["mbid"], "new")

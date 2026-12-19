@@ -92,7 +92,7 @@ def itunes(artist, track):
     term = f"{artist} {_FEAT.sub('', track)}"
     params = {"term": term, "entity": "song", "media": "music", "limit": 25}
     if re.search(r"[\u0400-\u04FF]", artist):
-        params["country"] = "ru"  # the default US store spells Cyrillic artists in Latin ("Каста" -> "Kasta")
+        params["country"] = "ru"
     d = _get("itunes", "https://itunes.apple.com/search?" + urllib.parse.urlencode(params))
     hits = [it for it in (d or {}).get("results", [])
             if akey(it.get("artistName")) == akey(artist) and tkey(it.get("trackName")) == tkey(track)

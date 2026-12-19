@@ -395,7 +395,7 @@ def _similar_groups(items, key_fn, threshold=0.9):
 
 
 def duplicates(c, kind):
-    stamp = dbmod.DB_PATH.stat().st_mtime
+    stamp = (dbmod.DB_PATH.stat().st_mtime, mb.MB_DB.stat().st_mtime if mb.MB_DB.exists() else 0)
     hit = _dup_cache.get(kind)
     if hit and hit[0] == stamp:
         groups = hit[1]
@@ -432,8 +432,18 @@ def _spotify_counts(c, kind):
         return {}
 
 
+def _mbids(c, kind):
+    """local id -> MusicBrainz id the lookup settled on (empty when mb.db is not attached)."""
+    try:
+        return dict(c.execute("SELECT local_id, mbid FROM mb.mb_raw WHERE kind = ? AND status = 'ok' "
+                              "AND mbid IS NOT NULL", (kind,)))
+    except sqlite3.OperationalError:
+        return {}
+
+
 def _compute_duplicates(c, kind):
     sp = _spotify_counts(c, kind)
+    mbids = _mbids(c, kind)
     if kind == "artist":
         rows = c.execute("SELECT a.id, a.name, COUNT(s.id) n FROM artists a JOIN scrobbles s ON s.artist_id = a.id "
                          "GROUP BY a.id").fetchall()
@@ -473,6 +483,17 @@ def _compute_duplicates(c, kind):
                     grp = _group(kind, "same name apart from a remaster / edition tag", g, scope, sp)
                     if grp["gkey"] not in seen:
                         out.append(grp)
+                        seen.add(grp["gkey"])
+        by_mbid = defaultdict(list)
+        for it in items:
+            if it[0] in mbids:
+                by_mbid[mbids[it[0]]].append(it)
+        for g in by_mbid.values():
+            if len(g) > 1:
+                grp = _group(kind, "same MusicBrainz entry", g, scope, sp)
+                if grp["gkey"] not in seen:
+                    out.append(grp)
+                    seen.add(grp["gkey"])
     # Groups where a name came only from Spotify go first: those are the new spellings to sort out.
     out.sort(key=lambda g: (not g["spotify"], -g["scrobbles"]))
     return out

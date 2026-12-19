@@ -121,16 +121,31 @@ One daemon thread, jobs ordered by play count across artists, releases and recor
 through `_get`: at least 1.1 s between request starts, 429 and 503 answers wait 60 s and 5 s, and
 `/api/mb` reports `max_requests_in_1s` as evidence (it must stay 1).
 
-Lookup is by the Last.fm MBID when the export has one, otherwise a search with a strict score and exact
-normalised-title check, then a lookup with sub-resources (`aliases`, `tags`, `genres`, `url-rels`, `recordings`,
+Lookup is by the Last.fm MBID when the export has one, otherwise a search (below) whose hits must have the same
+normalised name, then a lookup with sub-resources (`aliases`, `tags`, `genres`, `url-rels`, `recordings`,
 `labels`, `release-groups`, `isrcs`, `work-rels`, `artist-rels` where valid for the entity). The full answer is stored
 zlib-compressed in `mb_raw`; derived tables are `mb_genre` (for genre stats) and `track_len` (track lengths, also
 filled from release tracklists). Anything not found is stored as `none` so it is not asked again.
 
-Recordings: the search asks for 25 hits and `pick_recording` ranks those with score >= 90 and an equal normalised
-title by (released on the scrobbled album, on an ordinary Album / EP / Single release group without secondary types,
-has a length, search order). The scrobbled album is the one the track has most scrobbles with (`main_albums`);
-titles are compared with `album_key` (edition tags, " - Single", case, punctuation and ё / е ignored). A Last.fm MBID
+Searches (`_search`). A name is never accepted on score alone; the normalised names must be equal.
+
+- **Artists**: free-text search (a field query `artist:"…"` ignores aliases), a hit counts when its name, sort name or
+  an alias equals ours, so an old band name or a name in another script resolves; failing that, a hit (score >= 90,
+  top two) counts when it has recordings credited under our name. A local
+  "X (feat. Y)" artist is looked up as X. Several artists of that name: each (up to 4) is asked for the user's two
+  most played tracks of it, by `arid`; the first that has one wins, else the first exact name.
+- **Albums**: `release:(words) AND arid:<artist MBID>` when the artist is already resolved (title equal, else equal
+  `album_key`), then `release:"…" AND (artist:"…" OR artistname:"…")`.
+- **Tracks**: first the tracklist of the track's album when that release is already stored (no request), then
+  `recording:(words) AND arid:<artist MBID>` (25 hits), then the old `recording:"…" AND artist:"…"`. The artist id
+  is what finds recordings credited to an alias, to several artists or as "X feat. Y"; words instead of a phrase
+  find "Song - Rework" as "Song (Rework)".
+
+Titles are compared with `title_key` (no "feat. …", no edition tag, letters and digits only, ё = е) and albums with
+`album_key` (also without " - Single" / " EP"). `pick_recording` ranks equal titles by (released on the scrobbled
+album, credits every guest named in our "(feat. …)", on an ordinary Album / EP / Single release group without
+secondary types, has a length, search order). The scrobbled album is the one the track has most scrobbles with
+(`main_albums`). A Last.fm MBID
 whose recording is not on that album triggers one search, and the found recording wins if it is on the album.
 Track lookups include `release-groups`, so every release carries its primary and secondary types.
 `python app/mb.py mismatched N` / `recheck N` list and re-look-up stored tracks that predate this; recheck refuses

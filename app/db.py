@@ -49,8 +49,7 @@ def norm(s: str) -> str:
 
 
 def fold(s) -> str:
-    """Search form of a name: Unicode case folding (SQLite's lower() and LIKE only fold ASCII, so "Грот" never
-    matched "грот"), NFKC, and ё -> е because most people type е."""
+    """Search form of a name: Unicode case folding (SQLite's lower() and LIKE only fold ASCII), NFKC, and ё -> е because most people type е."""
     return unicodedata.normalize("NFKC", s or "").casefold().replace("ё", "е")
 
 

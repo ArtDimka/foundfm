@@ -112,10 +112,20 @@ _RTAG = re.compile(r"\s*(?:-\s+|[\(\[])[^\(\)\[\]]*?\b(?:remaster(?:ed)?|deluxe|
                    r"(?:special|collector'?s|legacy|bonus) edition|bonus tracks?(?: version)?)\b[^\(\)\[\]]*[\)\]]?\s*$", re.I)
 
 
+_FEAT = re.compile(r"\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)(?!\w).*$", re.I)
+_GUESTS = re.compile(r"(?:feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)\s+([^\)\]]+)", re.I)
+
+
+def guests(title):
+    """Normalised guest names from a "(feat. …)" part."""
+    m = _GUESTS.search(title or "")
+    return {_norm(g) for g in re.split(r"\s*(?:,|&|\band\b|\bи\b|\bx\b)\s*", m.group(1)) if _norm(g)} if m else set()
+
+
 def album_key(s):
     """Album titles compared across sources: no release tag, letters and digits only, case-folded, ё = е."""
     prev = None
-    s = s or ""
+    s = _FEAT.sub("", s or "") or (s or "")
     while prev != s:
         prev, s = s, _RTAG.sub("", s)
         s = re.sub(r"\s+-\s+(?:single|ep)\s*$", "", s, flags=re.I)   # iTunes-style "Rise - Single"
@@ -129,17 +139,36 @@ def _studio(rel):
     return rg.get("primary-type") in ("Album", "EP", "Single") and not rg.get("secondary-types")
 
 
-def pick_recording(items, name, album=None):
-    """Recording search hits -> the best MBID or None. Among hits that match the title (score >= 90), prefer one
-    released on the album the user actually scrobbled; then one on an ordinary studio release; then one with a
-    length. Before this, the first hit won, which often was a live or compilation-only recording."""
+def title_key(s):
+    """Track titles compared with MusicBrainz: no "feat. …" (MusicBrainz keeps guests in the artist credit), no
+    release tag, letters and digits only, ё = е."""
+    s = _FEAT.sub("", s or "")
+    prev = None
+    while prev != s:
+        prev, s = s, _RTAG.sub("", s)
+    return _norm(s.replace("ё", "е").replace("Ё", "Е")) or _norm(s)
+
+
+def _words(s):
+    """Free-text Lucene terms (no quotes)."""
+    return " ".join(_lucene(w) for w in re.findall(r"\w+", s or "")) or _lucene(s or "")
+
+
+def pick_recording(items, name, album=None, min_score=90):
+    """Recording search hits -> the best MBID or None. Among hits with the same title_key (and score >= min_score),
+    prefer one released on the album the user actually scrobbled; then one on an ordinary studio release; then one
+    with a length."""
     want = album_key(album) if album else None
+    key, feat = title_key(name), guests(name)
     best, best_rank = None, None
     for i, it in enumerate(items or []):
-        if it.get("score", 0) < 90 or _norm(it.get("title")) != _norm(name):
+        if it.get("score", 0) < min_score or title_key(it.get("title")) != key:
             continue
         rels = it.get("releases") or []
+        credit = {_norm(c.get("name")) for c in it.get("artist-credit") or []} | \
+                 {_norm((c.get("artist") or {}).get("name")) for c in it.get("artist-credit") or []}
         rank = (not (want and any(album_key(r.get("title")) == want for r in rels)),
+                bool(feat) and not feat <= credit,
                 not any(_studio(r) for r in rels), not it.get("length"), i)
         if best_rank is None or rank < best_rank:
             best, best_rank = it["id"], rank
@@ -152,23 +181,107 @@ def on_album(recording, album):
     return any(album_key(r.get("title")) == want for r in recording.get("releases") or [])
 
 
+def _artist_names(it):
+    """Every name a MusicBrainz artist answers to: name, sort name, aliases (old names, other scripts)."""
+    return {_norm(it.get("name")), _norm(it.get("sort-name"))} | {_norm(a.get("name")) for a in it.get("aliases") or []}
+
+
+def artist_mbid(artist):
+    """MusicBrainz id we already resolved for a local artist name (None if not looked up or not found)."""
+    if not artist or not MB_DB.exists():
+        return None
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    r = main.execute("SELECT id FROM artists WHERE name = ?", (artist,)).fetchone()
+    main.close()
+    if not r:
+        return None
+    c = sqlite3.connect(f"file:{MB_DB.as_posix()}?mode=ro", uri=True)
+    m = c.execute("SELECT mbid FROM mb_raw WHERE kind = 'artist' AND local_id = ? AND status = 'ok'", (r[0],)).fetchone()
+    c.close()
+    return m and m[0]
+
+
+def album_mbid(album, artist):
+    """(release MBID, release data) we already have for the local album of that name and artist."""
+    if not album or not MB_DB.exists():
+        return None, None
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    r = main.execute("SELECT al.id FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE al.name = ? "
+                     "AND ar.name = ?", (album, artist)).fetchone()
+    main.close()
+    return _blob("album", r[0]) if r else (None, None)
+
+
+def _top_tracks(artist, n):
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    rows = main.execute("SELECT t.name FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar "
+                        "ON ar.id = s.artist_id WHERE ar.name = ? GROUP BY t.id ORDER BY COUNT(*) DESC LIMIT ?",
+                        (artist, n)).fetchall()
+    main.close()
+    return [r[0] for r in rows]
+
+
+def from_tracklist(release, name):
+    """Recording MBID of the track called `name` on a release we already fetched, or None."""
+    key = title_key(name)
+    for medium in (release or {}).get("media") or []:
+        for t in medium.get("tracks") or []:
+            rec = t.get("recording") or {}
+            if rec.get("id") and key in (title_key(t.get("title")), title_key(rec.get("title"))):
+                return rec["id"]
+    return None
+
+
 def _search(kind, name, artist, album=None):
-    """-> best matching MBID or None."""
+    """-> best matching MBID or None (see docs/architecture.md, MusicBrainz worker)."""
     if kind == "artist":
-        d = _get("artist", {"query": f'artist:"{_lucene(name)}"', "limit": 5})
-        for it in (d or {}).get("artists", []):
-            if it.get("score", 0) >= 95 and _norm(it.get("name")) == _norm(name):
-                return it["id"]
-    elif kind == "album":
-        d = _get("release", {"query": f'release:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 5})
+        base = _FEAT.sub("", name).strip() or name
+        d = _get("artist", {"query": _lucene(base), "limit": 10})
+        cands = (d or {}).get("artists", [])
+        want = {_norm(base), _norm(name)}
+        hits = [it for it in cands if want & _artist_names(it)]
+        if not hits:
+            # not a name or alias: a name the artist is credited as on recordings
+            for it in [x for x in cands if x.get("score", 0) >= 90][:2]:
+                r = _get("recording", {"query": f'artist:"{_lucene(base)}" AND arid:{it["id"]}', "limit": 5})
+                if any(want & {_norm(c.get("name"))} for x in (r or {}).get("recordings", [])
+                       for c in x.get("artist-credit") or []):
+                    hits.append(it)
+        hits.sort(key=lambda it: _norm(it.get("name")) not in (_norm(base), _norm(name)))
+        if len(hits) > 1:
+            for top in _top_tracks(name, 2):
+                for it in hits[:4]:
+                    r = _get("recording", {"query": f"recording:({_words(_FEAT.sub('', top) or top)}) AND arid:{it['id']}",
+                                           "limit": 10})
+                    if any(title_key(x.get("title")) == title_key(top) for x in (r or {}).get("recordings", [])):
+                        return it["id"]
+        return hits[0]["id"] if hits else None
+    arid = artist_mbid(artist)
+    if kind == "album":
+        if arid:
+            d = _get("release", {"query": f"release:({_words(name)}) AND arid:{arid}", "limit": 25})
+            hits = (d or {}).get("releases", [])
+            for test in (lambda t: _norm(t) == _norm(name), lambda t: album_key(t) == album_key(name)):
+                for it in hits:
+                    if test(it.get("title")):
+                        return it["id"]
+        d = _get("release", {"query": f'release:"{_lucene(name)}" AND (artist:"{_lucene(artist)}" OR '
+                                      f'artistname:"{_lucene(artist)}")', "limit": 10})
         for it in (d or {}).get("releases", []):
             if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
                 return it["id"]
-    else:
-        # one request; 25 hits so the right version (studio, on the scrobbled album) is usually among them
-        d = _get("recording", {"query": f'recording:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 25})
-        return pick_recording((d or {}).get("recordings", []), name, album)
-    return None
+        return None
+    if album:
+        found = from_tracklist(album_mbid(album, artist)[1], name)
+        if found:
+            return found
+    if arid:
+        d = _get("recording", {"query": f"recording:({_words(_FEAT.sub('', name) or name)}) AND arid:{arid}", "limit": 25})
+        found = pick_recording((d or {}).get("recordings", []), name, album, min_score=0)
+        if found:
+            return found
+    d = _get("recording", {"query": f'recording:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 25})
+    return pick_recording((d or {}).get("recordings", []), name, album)
 
 
 def fetch(kind, name, artist, mbid, album=None):
