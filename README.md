@@ -61,7 +61,7 @@ shows something. Times use the timezone you configure.
 ## Edit mode
 
 Press **✎ Edit** in the header. Edit buttons appear on artist, album and track pages, a delete cross on every
-scrobble row, and two extra pages:
+scrobble row, and three extra pages:
 
 - **Clean-up**
   - *Tracks without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other
@@ -70,6 +70,7 @@ scrobble row, and two extra pages:
     very similar names. Nothing is merged without your click; "Not duplicates" hides a group.
   - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos.
 - **History**: every edit with **Undo** / **Redo**.
+- **Spotify**: connect Spotify and import its streaming history, see [Spotify](#spotify).
 
 Operations: merge (artist, album, track), rename, set / clear album, delete scrobble(s), change or reset an
 artist / album image (upload, drag and drop, or a link).
@@ -77,6 +78,64 @@ artist / album image (upload, drag and drop, or a link).
 Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of the CSV at every rebuild, so they
 survive a re-export: export again later, replace the CSV, rebuild, and your fixes apply to the new data.
 See [docs/architecture.md](docs/architecture.md).
+
+## Spotify
+
+Optional. FoundFM can add what you play on Spotify to the same library, next to the Last.fm export, in two ways:
+
+- **Live**: while the server runs, it asks Spotify for your recently played tracks every 10 minutes
+  (`GET /me/player/recently-played`, scope `user-read-recently-played`) and stores each new play.
+- **Import**: Spotify only hands out your last 50 plays, so older listening comes from the files Spotify sends on
+  request: [Account → Privacy](https://www.spotify.com/account/privacy/) → *Extended streaming history* (it takes up
+  to 30 days). Unzip it and add the `Streaming_History_Audio_*.json` files on the **Spotify** page in edit mode, or
+  run `python app/spotify.py import <file-or-folder>`.
+
+### Setting it up
+
+Spotify only lets an app read your listening if you register one yourself (free, two minutes):
+
+1. Go to <https://developer.spotify.com/dashboard>, log in, accept the terms, and press **Create app**.
+2. Any name and description. **Redirect URI**: `http://127.0.0.1:8790/api/admin/spotify/callback` exactly (use your
+   port if you changed it; Spotify accepts `127.0.0.1`, not `localhost`). Under *Which API/SDKs are you planning to
+   use?* tick **Web API**. Save.
+3. Open the app's **Settings** and copy the **Client ID**. There is no need for the client secret: FoundFM logs in
+   with PKCE and never stores one.
+4. Put it in `data/config.json` as `"spotify_client_id": "<your client id>"` and restart the server.
+5. Press **✎ Edit**, open **Spotify**, press **Connect Spotify** and agree. You come back to FoundFM, which checks
+   right away.
+
+New apps run in Spotify's *Development Mode*: the app owner needs Spotify Premium, and only accounts added under
+*User Management* in the app's settings (up to 5) can connect, so add yours there if Connect is refused. Each person
+uses their own app; the Client ID is not shared.
+
+### What counts
+
+- **Live**: every play Spotify reports. In practice Spotify lists a track in *recently played* once it has played
+  to the end; a track you skip after half a minute did not show up there in a test on a real account
+  (December 2026). Those plays are in the streaming history files, so an import later fills them in.
+- **Import**: Last.fm's rule. A record counts if it played at least 30 seconds and either at least 4 minutes, or
+  to the end (`reason_end` is `trackdone`), or at least half of the track. The files carry no track length, so half
+  only works when the length is known from a live poll of the same track or from MusicBrainz; importing again later
+  counts records that qualify by then. Podcasts and audiobooks are skipped.
+- The scrobble time is when playback **started**, like Last.fm: the file's end time minus the time played. For live
+  plays Spotify gives the end time only, so the start is the end minus the track length.
+
+### Duplicates
+
+- A Spotify play with the same artist and track as a CSV scrobble within **3 minutes** is the same play (a
+  Spotify-to-Last.fm scrobbler was running); the CSV row is kept. Names are compared with letters and digits only
+  and without "feat. …". A live play does not say how long it played, so it may have started anywhere between
+  its end minus the track length and its end minus 30 seconds; the 3 minutes are counted from that span.
+- The same play seen live and in an imported file is counted once (the imported copy stays). Both know when the
+  play ended, so they are matched on the end time.
+- Matching is one to one, so playing a track twice in a row keeps both plays.
+
+Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, delete) apply to
+them like to any other scrobble, and they survive a rebuild: the raw plays are kept in `data/spotify.db`.
+
+Limits: polling only works while FoundFM is running. 50 plays is about 2 to 3 hours of listening, so if the server
+is off longer than that, the plays in between are only recovered by a later history import. `FOUNDFM_NO_SPOTIFY=1`
+switches all Spotify requests off (test instances).
 
 ## MusicBrainz details
 
@@ -111,7 +170,8 @@ Optional. Put a `data/config.json`, or use environment variables (variables win)
   "contact": "you@example.com",
   "username": "yourname",
   "csv": "C:/path/to/recenttracks-yourname.csv",
-  "port": 8790
+  "port": 8790,
+  "spotify_client_id": "<client id of your Spotify app>"
 }
 ```
 
@@ -123,6 +183,8 @@ Optional. Put a `data/config.json`, or use environment variables (variables win)
 | `username` | `FOUNDFM_USERNAME` | from the CSV file name |
 | `csv` | `FOUNDFM_CSV` | newest `recenttracks-*.csv` in the project folder |
 | `port` | `FOUNDFM_PORT` | `8790` |
+| `spotify_client_id` (see [Spotify](#spotify)) | `FOUNDFM_SPOTIFY_CLIENT_ID` | none, Spotify off |
+| `spotify_poll_minutes` | `FOUNDFM_SPOTIFY_POLL_MINUTES` | `10` |
 | data folder | `FOUNDFM_DATA` | `./data` |
 
 The offset is fixed, so places with daylight saving time will see statistics shift by an hour for part of the
@@ -131,8 +193,11 @@ year.
 ## Rebuilding and re-exporting
 
 ```bash
-python app/db.py          # rebuild data/foundfm.db from the CSV + the edit log
+python app/db.py          # rebuild data/foundfm.db from the CSV + Spotify plays + the edit log
 ```
+
+`data/spotify.db` is a source like the CSV (Spotify will not hand out old live plays again): back it up, never
+delete it.
 
 To bring in newer scrobbles, export again, replace the CSV, run the command above (or restart the server).
 Ids stay stable and your edits are replayed; check **History** for edits that no longer apply.
@@ -140,7 +205,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 ## Tests
 
 ```bash
-python -m unittest discover -s tests          # edit-log engine
+python -m unittest discover -s tests          # edit-log engine, Spotify (against a fake Spotify)
 ```
 
 `tests/e2e_admin.py` exercises the admin API against a **throwaway instance**; its header explains how to start
@@ -154,6 +219,7 @@ app/db.py           CSV -> SQLite, replays the edit log, stable ids
 app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
 app/mb.py           MusicBrainz harvester (1 request per second)
+app/spotify.py      Spotify login, recently-played poller, streaming history import
 app/config.py       settings
 app/static/         the web app (index.html, app.js, admin.js, style.css)
 tests/              unit tests and the admin end-to-end check
@@ -166,7 +232,9 @@ data/               your private library (git-ignored, never commit it)
 
 All data stays in `data/` and the CSV, both git-ignored. The only outgoing requests are to musicbrainz.org
 (names and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
-album names). Nothing is sent when you only browse already-cached pages. The server refuses requests with a foreign
+album names). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
+(your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you
+only browse already-cached pages. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.
 
 ## License

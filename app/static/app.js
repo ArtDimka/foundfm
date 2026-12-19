@@ -217,7 +217,7 @@ function histList(items, { head = true } = {}) {
       <span class="tt">${link('track', it.track_id, it.track)}</span>
       <span class="ar col">${link('artist', it.artist_id, it.artist)}</span>
       <span class="al">${it.album_id ? link('album', it.album_id, it.album) : ''}</span>
-      <span class="when" title="${esc(fdt(it.ts))}">${esc(fdt(it.ts))}</span>${window.FFM_ADMIN ? FFM_ADMIN.rowTool(it) : ''}
+      <span class="when" title="${esc(fdt(it.ts))}${it.source ? ` · from ${it.source === 'spotify:import' ? 'Spotify history import' : 'Spotify'}` : ''}">${it.source ? '<i class="src" aria-label="from Spotify">●</i> ' : ''}${esc(fdt(it.ts))}</span>${window.FFM_ADMIN ? FFM_ADMIN.rowTool(it) : ''}
     </div>`).join('')}</div>`;
 }
 const sec = (title, body, more) => `<section class="sec"><div class="sec-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>${body}</section>`;

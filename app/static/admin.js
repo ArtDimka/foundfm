@@ -279,6 +279,47 @@ async function history() {
       <button data-ad="${o.undone ? 'redo' : 'undo'}" data-op="${o.id}">${o.undone ? 'Redo' : 'Undo'}</button></div>`).join('') : '<div class="muted">No edits yet.</div>'}`;
 }
 
+/* ---------------------------------------------------------------- Spotify */
+async function spotifyPage() {
+  const s = await F.api('/api/admin/spotify');
+  const when = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : 'never';
+  const head = `<div class="page-h"><h1>Spotify</h1><p class="muted" style="margin:6px 0 18px">Adds what you play on Spotify to the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
+  let conn;
+  if (!s.enabled) conn = '<p>Spotify is switched off on this instance (<code>FOUNDFM_NO_SPOTIFY</code>).</p>';
+  else if (!s.configured) conn = `<p>Not set up yet: create a Spotify app with the redirect URI <code>${esc(s.redirect_uri)}</code>, put its Client ID in <code>data/config.json</code> as <code>spotify_client_id</code>, and restart FoundFM.</p>`;
+  else if (s.connected) conn = `<p><b>Connected.</b> FoundFM asks Spotify for your recently played tracks every ${fmt(s.poll_minutes)} min while it runs.</p>
+    <div class="cu-act"><button class="pri" data-ad="sp-poll">Check now</button><button data-ad="sp-off">Disconnect</button></div>`;
+  else conn = `<p>Not connected.</p><div class="cu-act"><button class="pri" data-ad="sp-on">Connect Spotify</button></div>`;
+  const tiles = `<div class="tiles" style="margin:18px 0">
+    ${tile(fmt(s.in_library), 'Spotify scrobbles in the library')}
+    ${tile(fmt(s.plays.live), 'Played live')}
+    ${tile(fmt(s.plays.import), 'From history files')}
+    ${tile(esc(when(s.last_poll)), 'Last check')}</div>`;
+  const err = s.last_error ? `<p class="warnt" id="sp-err">Last error: ${esc(s.last_error)}</p>` : '';
+  const imp = `<h2 style="margin:30px 0 8px">Import your streaming history</h2>
+    <p class="muted" style="margin:0 0 12px">Spotify only remembers your last 50 plays, so older listening comes from the files Spotify sends you: Account → Privacy → <i>Extended streaming history</i>. Add the <code>Streaming_History_Audio_*.json</code> files; importing the same file again adds nothing.</p>
+    <div class="drop" id="sp-drop">Drop the files here, or <label class="lnk">choose files<input type="file" id="sp-file" accept=".json,application/json" multiple hidden></label></div>
+    <p class="muted" id="sp-res" style="font-size:13px;margin:10px 0 0">${s.plays.import_not_counted ? `${fmt(s.plays.import_not_counted)} imported plays did not count (shorter than 4 minutes, not played to the end and track length unknown).` : ''}</p>`;
+  return head + conn + err + tiles + imp;
+}
+async function spImport(files) {
+  const list = [...files].filter(f => /\.json$/i.test(f.name));
+  if (!list.length) return toast('Choose the Streaming_History_Audio_*.json files', { warn: true });
+  const done = busy(`Importing ${list.length} file(s) and rebuilding the library…`);
+  const sum = { added: 0, already: 0, not_counted: 0 };
+  try {
+    let last;
+    for (const f of list) {
+      last = await post('/api/admin/spotify/import', null, await f.text());
+      for (const k in sum) sum[k] += last[k];
+    }
+    done();
+    await F.reload('#/spotify');
+    toast(`${fmt(sum.added)} plays added, ${fmt(sum.already)} already there, ${fmt(sum.not_counted)} did not count · ${fmt(last.in_library)} Spotify scrobbles in the library`, { ms: 15000 });
+  } catch (e) { done(); toast(esc(e.message), { warn: true }); F.route(); }
+}
+const tile = (v, l) => `<div class="tile"><b class="num">${v}</b><span>${l}</span></div>`;
+
 /* ---------------------------------------------------------------- events */
 const H = {
   toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } apply(); F.route(); },
@@ -311,12 +352,28 @@ const H = {
   },
   undo: b => undoOps([+b.dataset.op], true),
   redo: b => undoOps([+b.dataset.op], false),
+  async 'sp-on'() {
+    try { location.href = (await post('/api/admin/spotify/connect', {})).url; } catch (e) { toast(esc(e.message), { warn: true }); }
+  },
+  'sp-off': () => modal('Disconnect Spotify', '<p style="margin:0">FoundFM forgets its Spotify login and stops checking. Plays already added stay in the library.</p>', [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Disconnect', cls: 'danger', onClick: async ({ close }) => { close(); try { await post('/api/admin/spotify/disconnect', {}); F.route(); } catch (e) { toast(esc(e.message), { warn: true }); } } },
+  ]),
+  async 'sp-poll'() {
+    const done = busy('Asking Spotify…');
+    try { const r = await post('/api/admin/spotify/poll', {}); done(); await F.reload('#/spotify'); toast(r.added ? `${fmt(r.added)} new plays` : 'Nothing new', { ms: 4000 }); }
+    catch (e) { done(); toast(esc(e.message), { warn: true }); F.route(); }
+  },
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-ad]');
   if (b && H[b.dataset.ad]) { e.preventDefault(); H[b.dataset.ad](b); }
 });
+document.addEventListener('dragover', e => { if (e.target.closest?.('#sp-drop')) { e.preventDefault(); e.target.closest('#sp-drop').classList.add('over'); } });
+document.addEventListener('dragleave', e => { e.target.closest?.('#sp-drop')?.classList.remove('over'); });
+document.addEventListener('drop', e => { if (e.target.closest?.('#sp-drop')) { e.preventDefault(); spImport(e.dataTransfer.files); } });
 document.addEventListener('change', e => {
+  if (e.target.id === 'sp-file') spImport(e.target.files);
   if (e.target.id === 'naonly') {
     const base = $('#naq').dataset.base.replace(/&only=1/, '');
     location.hash = base + (e.target.checked ? '&only=1' : '') + ($('#naq').value.trim() ? `&q=${encodeURIComponent($('#naq').value.trim())}` : '');
@@ -336,5 +393,6 @@ window.FFM_ADMIN = {
 window.FFM_PAGES = {
   cleanup: async (token, q) => cleanup(token, q),
   history: async () => history(),
+  spotify: async () => spotifyPage(),
 };
 })();
