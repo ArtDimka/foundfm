@@ -134,6 +134,22 @@ class Compilations(Base):
         c.close()
 
 
+class MbMissing(Base):
+    def test_every_kind_lists(self):
+        self.build()
+        ids = {"artist": self.ids("artists")["Skillet"], "album": self.ids("albums")["Awake"],
+               "track": self.ids("tracks")["Hero"]}
+        for kind, lid in ids.items():
+            self.store_mb(kind, lid, None)
+        c = db.connect()
+        try:
+            for kind, lid in ids.items():
+                d = admin.mb_missing(c, {"kind": kind})
+                self.assertEqual([i["id"] for i in d["items"]], [lid], kind)
+        finally:
+            c.close()
+
+
 class ExternalVotes(Base):
     def put_hit(self, tid, source, album):
         c = sqlite3.connect(ext.EXT_DB)

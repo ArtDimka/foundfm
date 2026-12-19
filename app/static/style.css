@@ -288,6 +288,13 @@ body.admin .hr { grid-template-columns: 40px minmax(0, 1.4fr) minmax(0, 1fr) min
 .dm { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
 .dm .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dup-a { display: flex; gap: 10px; margin-top: 10px; }
+.dup.marked { border-color: var(--accent); }
+.dup-bar { position: sticky; top: 64px; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 14px;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); }
+.dup-bar span { flex: 1; font-weight: 600; }
+.dup-bar button { padding: 6px 13px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 13.5px; }
+.dup-bar .pri { background: var(--accent); border-color: var(--accent); color: #17100e; font-weight: 600; }
+.dup-bar[hidden] { display: none; }
 .hist-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) 80px; gap: 14px; align-items: center; padding: 9px 10px; border-bottom: 1px solid var(--border); }
 .hist-row.undone .lb { text-decoration: line-through; color: var(--faint); }
 .warnt { color: var(--accent); font-style: normal; font-size: 12.5px; }

@@ -94,7 +94,9 @@ The extra pages:
   - *Possible duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
     very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
     "(Deluxe Edition)"). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
-    preselected unless it only adds such a tag. Nothing is merged without your click; "Not duplicates" hides a group.
+    preselected unless it only adds such a tag. Pick the right spelling and mark groups for merging (one by one or
+    **Mark all**), then **Apply selected** merges every marked group in one rebuild, undoable in one click. Nothing is
+    merged without that click; "Not duplicates" hides a group.
   - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos.
 - **History**: every edit with **Undo** / **Redo**.
 - **Spotify**: connect Spotify, see when it last checked, and import streaming history files, see

@@ -514,7 +514,9 @@ def mb_missing(c, q):
     else:
         raise Bad("unknown kind")
     total = c.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
-    rows = c.execute(f"{sql} ORDER BY n DESC, name COLLATE NOCASE LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+    # wrapped: albums / tracks join artists too, so a bare `name` in ORDER BY is ambiguous
+    rows = c.execute(f"SELECT * FROM ({sql}) ORDER BY n DESC, name COLLATE NOCASE LIMIT ? OFFSET ?",
+                     (limit, offset)).fetchall()
     return {"kind": kind, "total": total, "items": [dict(r) for r in rows]}
 
 

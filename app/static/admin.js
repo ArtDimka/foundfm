@@ -310,16 +310,37 @@ async function dupsTab(q) {
     return `<div class="dup" data-g="${g.gkey}">
       <div class="dup-h"><span class="muted">${esc(g.why)}${g.artist ? ` · ${link('artist', g.artist_id, g.artist)}` : ''}</span><span class="num muted">${fmt(g.scrobbles)} scrobbles</span></div>
       ${g.members.map((m, i) => `<label class="dm"><input type="radio" name="k${g.gkey}" value="${m.id}" ${(g.pick ?? g.members[0].id) === m.id ? 'checked' : ''}><span class="nm">${link(kind, m.id, m.name)}${m.spotify ? ` <i class="src" title="${m.spotify >= m.scrobbles ? 'Only from Spotify' : `${fmt(m.spotify)} from Spotify`}">●</i>` : ''}</span><span class="num muted">${fmt(m.scrobbles)}</span></label>`).join('')}
-      <div class="dup-a"><button class="pri" data-ad="dup-merge" data-g="${g.gkey}">Merge others into the selected</button><button data-ad="dup-no" data-g="${g.gkey}">Not duplicates</button></div></div>`;
+      <div class="dup-a"><button data-ad="dup-mark" data-g="${g.gkey}">Merge others into the selected</button><button data-ad="dup-no" data-g="${g.gkey}">Not duplicates</button></div></div>`;
   }).join('');
-  return `<div class="seg" style="margin-bottom:18px">${sub}</div>${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups${d.groups.some(g => g.spotify) ? `: the ${fmt(d.groups.filter(g => g.spotify).length)} with a name that only came from Spotify (<i class="src">●</i>) first, with Spotify's spelling preselected (unless it only adds a remaster / edition tag), then the rest largest first` : ', largest first'}. Pick the correct spelling in each group; names are never merged without your click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
+  ST.marked = new Set();
+  const bar = `<div class="dup-bar" id="dupbar" hidden><span id="dupbar-t"></span><button data-ad="dup-clear">Clear</button><button class="pri" data-ad="dup-apply">Apply selected</button></div>`;
+  return `<div><div class="seg" style="margin-bottom:18px">${sub}</div></div>${d.groups.length ? `<div class="cu-act" style="margin:0 0 14px"><button data-ad="dup-all">Mark all for merge</button></div>` : ''}${bar}${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups${d.groups.some(g => g.spotify) ? `: the ${fmt(d.groups.filter(g => g.spotify).length)} with a name that only came from Spotify (<i class="src">●</i>) first, with Spotify's spelling preselected (unless it only adds a remaster / edition tag), then the rest largest first` : ', largest first'}. Pick the correct spelling in each group and mark it for merging; mark as many as you like, then <b>Apply selected</b> merges them all in one rebuild. Names are never merged without that click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
+}
+
+const dupKeep = g => +document.querySelector(`.dup[data-g="${g.gkey}"] input:checked`).value;
+function dupMark(gkey, on) {
+  const g = ST.groups[gkey], card = document.querySelector(`.dup[data-g="${gkey}"]`);
+  if (!g || !card) return false;
+  if (on) {  // a name may be in two groups (similar-name pairs): merging both at once would chain, so refuse
+    const ids = new Set(g.members.map(m => m.id));
+    if ([...ST.marked].some(k => ST.groups[k].members.some(m => ids.has(m.id)))) return false;
+    ST.marked.add(gkey);
+  } else ST.marked.delete(gkey);
+  card.classList.toggle('marked', on);
+  const b = card.querySelector('[data-ad=dup-mark]');
+  b.classList.toggle('pri', on);
+  b.textContent = on ? '✓ Marked for merge' : 'Merge others into the selected';
+  const bar = $('#dupbar');
+  bar.hidden = !ST.marked.size;
+  $('#dupbar-t').textContent = `${ST.marked.size} group${ST.marked.size === 1 ? '' : 's'} marked`;
+  return true;
 }
 
 async function mbTab(q) {
   const kind = q.get('kind') || 'artist', page = pageNo(q);
   const d = await F.api('/api/admin/mb-missing', { kind, limit: PS, offset: page * PS });
   const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=mb&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
-  return `<div class="seg" style="margin-bottom:14px">${sub}</div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.</p>
+  return `<div><div class="seg" style="margin-bottom:14px">${sub}</div></div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.</p>
     ${d.items.length ? d.items.map(it => `<div class="row" style="grid-template-columns:minmax(0,1fr) 80px"><div class="tx"><b>${link(kind, it.id, it.name)}</b>${it.artist ? `<i>${esc(it.artist)}</i>` : ''}</div><span class="cn">${fmt(it.n)}</span></div>`).join('') + pager(`#/cleanup?tab=mb&kind=${kind}`, page, d.total) : '<div class="muted" style="padding:30px 0">Nothing yet.</div>'}`;
 }
 
@@ -395,20 +416,26 @@ const H = {
     { label: 'Cancel', onClick: ({ close }) => close() },
     { label: 'Apply all', cls: 'pri', onClick: async ({ close }) => { close(); await runOps([{ type: 'apply_suggestions' }], 'Suggestions applied'); } },
   ]),
-  async 'dup-merge'(b) {
-    const g = ST.groups[b.dataset.g], card = b.closest('.dup');
-    const keep = +card.querySelector('input:checked').value;
-    const others = g.members.filter(m => m.id !== keep);
-    const names = others.map(m => `“${esc(m.name)}”`).join(', ');
-    const target = g.members.find(m => m.id === keep).name;
-    modal('Merge', `<p style="margin:0">${names} → <b>${esc(target)}</b></p><p class="muted" style="margin:8px 0 0">${fmt(others.reduce((s, m) => s + m.scrobbles, 0))} scrobbles move over.</p>`, [
+  'dup-mark': b => { if (!dupMark(b.dataset.g, !ST.marked.has(b.dataset.g))) toast('One of these names is already in another marked group; apply that one first.', { warn: true }); },
+  'dup-all': () => {
+    let skipped = 0;
+    for (const k of Object.keys(ST.groups)) if (!ST.marked.has(k) && !dupMark(k, true)) skipped++;
+    if (skipped) toast(`${skipped} group(s) share a name with another marked group and were left unmarked.`, { warn: true, ms: 6000 });
+  },
+  'dup-clear': () => { for (const k of [...ST.marked]) dupMark(k, false); },
+  'dup-apply': () => {
+    const groups = [...ST.marked].map(k => ST.groups[k]);
+    const ops = groups.flatMap(g => { const keep = dupKeep(g); return g.members.filter(m => m.id !== keep).map(m => ({ type: 'merge', kind: g.kind, from: m.id, into: keep })); });
+    const moved = groups.reduce((s, g) => s + g.members.filter(m => m.id !== dupKeep(g)).reduce((t, m) => t + m.scrobbles, 0), 0);
+    const list = groups.slice(0, 12).map(g => `<li>${g.members.filter(m => m.id !== dupKeep(g)).map(m => esc(m.name)).join(', ')} → <b>${esc(g.members.find(m => m.id === dupKeep(g)).name)}</b></li>`).join('');
+    modal('Merge selected', `<ul style="margin:0;padding-left:18px">${list}</ul>${groups.length > 12 ? `<p class="muted" style="margin:6px 0 0">…and ${groups.length - 12} more groups.</p>` : ''}<p class="muted" style="margin:8px 0 0">${fmt(groups.length)} groups, ${fmt(ops.length)} names, ${fmt(moved)} scrobbles move over. One rebuild; undo is one click.</p>`, [
       { label: 'Cancel', onClick: ({ close }) => close() },
-      { label: 'Merge', cls: 'pri', onClick: async ({ close }) => { close(); await runOps(others.map(m => ({ type: 'merge', kind: g.kind, from: m.id, into: keep })), 'Merged'); } },
+      { label: 'Merge all', cls: 'pri', onClick: async ({ close }) => { close(); await runOps(ops, `Merged ${groups.length} groups`); } },
     ]);
   },
   async 'dup-no'(b) {
     const g = ST.groups[b.dataset.g];
-    try { await post('/api/admin/dismiss', { kind: g.kind, gkey: g.gkey }); b.closest('.dup').remove(); } catch (e) { toast(esc(e.message), { warn: true }); }
+    try { await post('/api/admin/dismiss', { kind: g.kind, gkey: g.gkey }); dupMark(g.gkey, false); b.closest('.dup').remove(); delete ST.groups[g.gkey]; } catch (e) { toast(esc(e.message), { warn: true }); }
   },
   undo: b => undoOps([+b.dataset.op], true),
   redo: b => undoOps([+b.dataset.op], false),
