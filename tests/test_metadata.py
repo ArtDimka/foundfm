@@ -1,0 +1,173 @@
+"""0.3 metadata: picking the right MusicBrainz recording, moving tracks off compilations, Deezer / iTunes votes.
+No network: every HTTP call is replaced."""
+import csv
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import admin  # noqa: E402
+import db  # noqa: E402
+import ext  # noqa: E402
+import mb  # noqa: E402
+
+
+def rec(i, title, releases, score=100, length=None):
+    return {"id": i, "score": score, "title": title, "length": length,
+            "releases": [{"title": t, "release-group": {"primary-type": p, "secondary-types": s}} for t, p, s in releases]}
+
+
+class PickRecording(unittest.TestCase):
+    LIVE = rec("live", "Звезда", [("Русский подорожник", "Album", ["Live"])], length=1)
+    COMP = rec("comp", "Звезда", [("100 Hits", "Album", ["Compilation"])], length=1)
+    STUDIO = rec("studio", "Звезда", [("Песни о любви и смерти", "Album", [])], score=95)
+
+    def test_scrobbled_album_wins(self):
+        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Звезда", "Песни о Любви и Смерти"), "studio")
+
+    def test_studio_release_beats_live_and_compilation_without_album(self):
+        self.assertEqual(mb.pick_recording([self.LIVE, self.COMP, self.STUDIO], "Звезда", None), "studio")
+
+    def test_title_and_score_still_required(self):
+        self.assertIsNone(mb.pick_recording([rec("x", "Other", []), rec("y", "Звезда", [], score=80)], "Звезда"))
+
+    def test_album_key(self):
+        self.assertEqual(mb.album_key("Meteora (Bonus Edition)"), mb.album_key("Meteora"))
+        self.assertEqual(mb.album_key("Rise - Single"), "rise")
+        self.assertEqual(mb.album_key("Чёрный"), mb.album_key("черный"))
+        self.assertNotEqual(mb.album_key("Live at Wembley"), mb.album_key("Wembley"))
+
+    def test_lastfm_mbid_off_album_falls_back_to_search(self):
+        calls = []
+
+        def fake_get(path, params):
+            calls.append(path)
+            if path == "recording/lastfm":
+                return rec("lastfm", "Звезда", [("Русский подорожник", "Album", ["Live"])])
+            if path == "recording":
+                return {"recordings": [self.LIVE, self.STUDIO]}
+            return rec(path.split("/")[1], "Звезда", [("Песни о любви и смерти", "Album", [])])
+        with mock.patch.object(mb, "_get", fake_get):
+            used, d = mb.fetch("track", "Звезда", "25/17", "lastfm", "Песни о Любви и Смерти")
+        self.assertEqual(used, "studio")
+        self.assertEqual(calls, ["recording/lastfm", "recording", "recording/studio"])
+
+
+class Base(unittest.TestCase):
+    ROWS = [(1000, "Skillet", "Hits Collection", "Hero"), (990, "Skillet", "Hits Collection", "Hero"),
+            (980, "Skillet", "Awake", "Hero"), (970, "Skillet", "Hits Collection", "Monster"),
+            (960, "Skillet", "", "Awake and Alive"), (950, "Skillet", "", "Lucy")]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="foundfm-test-"))
+        self.csv = self.tmp / "in.csv"
+        with open(self.csv, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["uts", "utc_time", "artist", "artist_mbid", "album", "album_mbid", "track", "track_mbid"])
+            for ts, ar, al, tr in self.ROWS:
+                w.writerow([ts, "x", ar, "", al, "", tr, ""])
+        self.saved = (db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB)
+        db.DATA, db.DB_PATH, db.IDS_DB = self.tmp, self.tmp / "lib.db", self.tmp / "ids.db"
+        db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB = (self.tmp / "spotify.db", self.tmp / "mb.db", self.tmp / "mb.db",
+                                                          self.tmp / "ext.db")
+        mb.init_db()
+        ext.init_db()
+        admin._comp_cache.clear()
+        admin._mb_idx_cache.clear()
+
+    def tearDown(self):
+        db.DATA, db.DB_PATH, db.IDS_DB, db.SPOTIFY_DB, db.MB_DB, mb.MB_DB, ext.EXT_DB = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def build(self, ops=()):
+        return db.build(self.csv, db.DB_PATH, list(ops))
+
+    def ids(self, table):
+        c = sqlite3.connect(db.DB_PATH)
+        try:
+            return {n: i for i, n in c.execute(f"SELECT id, name FROM {table}")}
+        finally:
+            c.close()
+
+    def store_mb(self, kind, lid, data):
+        c = sqlite3.connect(mb.MB_DB)
+        mb.store(c, kind, lid, "mbid", data)
+        c.close()
+
+
+class Compilations(Base):
+    def test_move_only_the_compilation_scrobbles(self):
+        self.build()
+        al = self.ids("albums")
+        self.store_mb("album", al["Hits Collection"], {"title": "Hits Collection",
+                                                       "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}})
+        tr = self.ids("tracks")
+        self.store_mb("track", tr["Monster"], {"title": "Monster", "releases": [
+            {"title": "Hits Collection", "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}},
+            {"title": "Monster", "release-group": {"primary-type": "Single", "secondary-types": [], "first-release-date": "2009"}},
+            {"title": "Awake", "release-group": {"title": "Awake", "primary-type": "Album", "secondary-types": [], "first-release-date": "2009-08-25"}}]})
+        c = db.connect()
+        q = admin.compilations(c, {})
+        got = {i["track"]: (i["n"], i["suggestion"] and (i["suggestion"]["album"], i["suggestion"]["source"])) for i in q["items"]}
+        self.assertEqual(got["Hero"], (2, ("Awake", "other scrobbles of this track")))
+        self.assertEqual(got["Monster"], (1, ("Awake", "MusicBrainz: original release")))  # Album beats the Single
+        ops = admin.to_ops(c, [{"type": "set_album", "tracks": [tr["Hero"]], "album_id": al["Awake"],
+                                "from_album_id": al["Hits Collection"]}])
+        c.close()
+        self.build([{"id": 1, "type": ops[0][0], "payload": ops[0][1]}])
+        c = sqlite3.connect(db.DB_PATH)
+        rows = c.execute("SELECT al.name, COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+                         "LEFT JOIN albums al ON al.id = s.album_id WHERE t.name = 'Hero' GROUP BY al.name").fetchall()
+        c.close()
+        self.assertEqual(rows, [("Awake", 3)])
+
+    def test_no_compilations_known(self):
+        self.build()
+        c = db.connect()
+        self.assertEqual(admin.compilations(c, {})["total"], 0)
+        c.close()
+
+
+class ExternalVotes(Base):
+    def put_hit(self, tid, source, album):
+        c = sqlite3.connect(ext.EXT_DB)
+        c.execute("INSERT INTO hits VALUES (?,?,?,?,?,?,?,?)", (tid, source, "ok", album, "t", "a", "{}", 0))
+        c.commit()
+        c.close()
+
+    def test_two_sources_agree_is_strong_one_is_not(self):
+        self.build()
+        tr = self.ids("tracks")
+        self.put_hit(tr["Awake and Alive"], "deezer", "Awake (Deluxe Edition)")
+        self.put_hit(tr["Awake and Alive"], "itunes", "Awake")
+        self.put_hit(tr["Lucy"], "itunes", "Awake")
+        c = db.connect()
+        rows = {r["track"]: r["suggestion"] for r in admin._suggestion_rows(c)}
+        self.assertEqual(rows["Awake and Alive"]["source"], "Deezer + iTunes")
+        self.assertTrue(rows["Awake and Alive"]["strong"])
+        self.assertEqual(rows["Awake and Alive"]["album"], "Awake")      # filed under the album the library has
+        self.assertIsNotNone(rows["Awake and Alive"]["album_id"])
+        self.assertFalse(rows["Lucy"]["strong"])
+        op = admin._suggestions_op(c)
+        c.close()
+        self.assertEqual([it["t"] for it in op[1]["items"]], ["awake and alive"])  # the lone iTunes hit is left out
+
+    def test_deezer_and_itunes_parsing(self):
+        dz = {"data": [{"title": "Hero (Remastered)", "artist": {"name": "Skillet"}, "album": {"title": "Awake", "id": 1}},
+                       {"title": "Hero", "artist": {"name": "Skillet"}, "album": {"title": "Awake", "id": 2}, "isrc": "X"}]}
+        it = {"results": [{"artistName": "Skillet", "trackName": "Hero", "collectionName": "Now 30", "collectionArtistName": "Various Artists"},
+                          {"artistName": "Skillet", "trackName": "Hero", "collectionName": "Awake"}]}
+        with mock.patch.object(ext, "_get", lambda source, url: dz if source == "deezer" else it):
+            self.assertEqual(ext.deezer("Skillet", "Hero")["album"], "Awake")
+            self.assertEqual(ext.itunes("Skillet", "Hero")["album"], "Awake")
+            self.assertIsNone(ext.deezer("Other", "Hero"))
+
+
+if __name__ == "__main__":
+    unittest.main()

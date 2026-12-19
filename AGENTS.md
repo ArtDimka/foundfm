@@ -13,8 +13,10 @@ running. Work through it in order and report real results, never assumed ones.
   a couple of sample rows.
 - FoundFM talks to musicbrainz.org with a hard limit of **one request per second**. Do not call
   musicbrainz.org yourself while the server runs, and never start a second server instance without
-  `FOUNDFM_NO_MB=1`. A second instance also needs `FOUNDFM_NO_SPOTIFY=1`: a copied Spotify login would poll and
-  rotate the real instance's tokens.
+  `FOUNDFM_NO_MB=1`. A second instance also needs `FOUNDFM_NO_SPOTIFY=1` (a copied Spotify login would poll and
+  rotate the real instance's tokens) and `FOUNDFM_NO_EXT=1` (no duplicate Deezer / iTunes lookups).
+- `python app/mb.py recheck N` is a MusicBrainz caller of its own: stop the server (and its autostart) first, keep N
+  small (20 or so), and start the server again afterwards.
 - The server may already run under an autostart (check `GET http://127.0.0.1:8790/api/summary` first). Then restart it
   through that, do not start another copy on the same port.
 - Settings live in `data/config.json` or environment variables (see README). Do not invent a `contact`; ask the user for

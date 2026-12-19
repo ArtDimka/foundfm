@@ -77,7 +77,11 @@ scrobble row, and three extra pages:
 
 - **Clean-up**
   - *Tracks without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other
-    scrobbles or from a MusicBrainz tracklist; apply one, apply all, or choose an album by hand.
+    scrobbles, from a MusicBrainz tracklist, and from Deezer and iTunes (see [Album suggestions from Deezer and
+    iTunes](#album-suggestions-from-deezer-and-itunes)); apply one, apply all, or choose an album by hand.
+  - *On compilations*: tracks filed under an album MusicBrainz marks as a compilation ("Greatest Hits", "The Best
+    of …"), with the original album suggested from the track's other scrobbles or from MusicBrainz. Only the
+    scrobbles under the compilation move.
   - *Possible duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
     very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
     "(Deluxe Edition)"). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
@@ -171,6 +175,26 @@ items first, and is resumable.
 - *Time listened* is the sum of the known track lengths, extrapolated for tracks not looked up yet, and labelled
   as an estimate.
 - Raw answers are stored compressed in `data/mb.db`.
+- A song usually exists as several MusicBrainz *recordings* (studio, live, remaster, a compilation edit). FoundFM
+  takes the one released on the album you scrobbled, else one on an ordinary album / EP / single, so lengths and
+  the *About* block belong to the version you listened to. Lookups made before December 2026 picked the first hit
+  instead; `python app/mb.py mismatched 50` lists the most-played tracks whose stored recording is not on their
+  album, and `python app/mb.py recheck 20` looks the first 20 up again. Stop the server first (recheck refuses to
+  run next to it, it would be a second MusicBrainz caller) and keep the number small: with MusicBrainz's frequent
+  "busy" answers a track takes 3 to 25 seconds.
+
+## Album suggestions from Deezer and iTunes
+
+For tracks that never had an album, a background worker asks Deezer and iTunes Search (no keys) for "artist +
+track", one track at a time (Deezer at most one request a second, iTunes one every 3.5 seconds), most-scrobbled first,
+each track once (cached in `data/ext.db`). A hit counts only when artist and title match. Cyrillic artists are
+looked up in iTunes' Russian store, and of several iTunes hits the earliest release wins, so the original album beats
+a later "best of".
+
+In *Tracks without album* the sources vote. An album two sources agree on (Deezer + iTunes, or either of them +
+the MusicBrainz tracklist) is a full suggestion and part of **Apply all**; it is filed under the album the library
+already has when the names match apart from edition tags. A single Deezer or iTunes hit is shown as "one source
+only" and is applied only by its own **Apply** button. `FOUNDFM_NO_EXT=1` switches the worker off.
 
 ## Artwork
 
@@ -228,6 +252,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 | `data/edits.db` | every edit you made |
 | `data/ids.db` | stable ids; without it MusicBrainz data and custom images no longer match |
 | `data/spotify.db` | Spotify plays; Spotify will not hand out old live plays again |
+| `data/ext.db` | Deezer / iTunes answers; rebuildable, but at one track every few seconds it takes hours |
 | `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
 | `data/img/custom/` | images you set in edit mode |
 | `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |
@@ -258,7 +283,8 @@ app/server.py       HTTP server, read API, images, admin routes
 app/db.py           CSV -> SQLite, replays the edit log, stable ids
 app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
-app/mb.py           MusicBrainz harvester (1 request per second)
+app/mb.py           MusicBrainz harvester (1 request per second), recording re-check
+app/ext.py          Deezer / iTunes album lookups for tracks without an album
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/config.py       settings
 app/static/         the web app (index.html, app.js, admin.js, style.css)
@@ -273,7 +299,7 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 
 All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
 (names and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
-album names). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
+album names), and itunes.apple.com (artist and track names of tracks without an album). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you
 only browse already-cached pages. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.

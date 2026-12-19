@@ -18,6 +18,7 @@ import mb  # noqa: E402
 import admin  # noqa: E402
 import edits  # noqa: E402
 import spotify  # noqa: E402
+import ext  # noqa: E402
 
 ROOT = dbmod.ROOT
 STATIC = Path(__file__).resolve().parent / "static"
@@ -544,7 +545,9 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/admin/token":
                 res = {"token": edits.token()}
             elif p == "/api/admin/no-album":
-                res = admin.no_album(c, flat)
+                res = {**admin.no_album(c, flat), "ext": ext.status()}
+            elif p == "/api/admin/compilations":
+                res = admin.compilations(c, flat)
             elif p == "/api/admin/duplicates":
                 res = admin.duplicates(c, flat.get("kind", "artist"))
             elif p == "/api/admin/mb-missing":
@@ -681,6 +684,8 @@ def main():
         mb.start()
     else:
         print("MusicBrainz lookups are off: set `contact` in data/config.json (see README).", flush=True)
+    if ext.start():
+        print("Deezer / iTunes: looking up albums for tracks scrobbled without one.", flush=True)
     if spotify.start():
         print(f"Spotify: polling every {spotify.POLL_SECONDS // 60} min while connected.", flush=True)
     threading.Thread(target=_worker, daemon=True).start()

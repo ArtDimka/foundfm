@@ -141,21 +141,23 @@ function mergeDialog(kind, id, name, artistId) {
     $('#mtxt', m.el).innerHTML = `“${esc(name)}” → <b>${esc(t.name)}</b>`;
   } });
 }
-function setAlbumDialog(trackIds, artistId, artistName, text) {
+function setAlbumDialog(trackIds, artistId, artistName, text, fromAlbumId = null) {
   let chosen = null;
+  // fromAlbumId: move only the scrobbles filed under that album (a track on a compilation), so no scope choice
+  const scopes = fromAlbumId ? '' : `<label class="chk"><input type="radio" name="sc" value="missing" checked> Only scrobbles that have no album</label>
+    <label class="chk"><input type="radio" name="sc" value="all"> All scrobbles of these tracks (replaces existing albums)</label>`;
   const m = modal('Set album', `<p style="margin:0 0 10px">${esc(text)} <span class="muted">(${esc(artistName)})</span></p>
     <div id="pk"></div>
     <p class="muted" style="margin:12px 0 4px;font-size:13px">…or a new album name</p>
     <input type="text" id="newal" placeholder="New album title" maxlength="300" style="width:100%">
-    <label class="chk"><input type="radio" name="sc" value="missing" checked> Only scrobbles that have no album</label>
-    <label class="chk"><input type="radio" name="sc" value="all"> All scrobbles of these tracks (replaces existing albums)</label>`, [
+    ${scopes}`, [
     { label: 'Cancel', onClick: ({ close }) => close() },
     { label: 'Set album', cls: 'pri', onClick: async ({ close, el }) => {
       const name = $('#newal', el).value.trim();
       if (!chosen && !name) { $('#newal', el).focus(); return; }
-      const scope = el.querySelector('input[name=sc]:checked').value;
+      const scope = el.querySelector('input[name=sc]:checked')?.value || 'missing';
       close();
-      await runOps([{ type: 'set_album', tracks: trackIds, album_id: name ? null : chosen.id, album_name: name || null, scope }], 'Album set');
+      await runOps([{ type: 'set_album', tracks: trackIds, album_id: name ? null : chosen.id, album_name: name || null, scope, from_album_id: fromAlbumId }], 'Album set');
     } },
   ]);
   picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; $('#newal', m.el).value = ''; } });
@@ -209,7 +211,7 @@ const pageNo = q => Math.max(0, +(q.get('page') || 0));
 const PS = 50;
 
 function tabs(cur) {
-  const t = [['noalbum', 'Tracks without album'], ['dups', 'Possible duplicates'], ['mb', 'No MusicBrainz match']];
+  const t = [['noalbum', 'Tracks without album'], ['comp', 'On compilations'], ['dups', 'Possible duplicates'], ['mb', 'No MusicBrainz match']];
   return `<div class="seg" style="margin:14px 0 22px">${t.map(([k, l]) => `<a class="segb ${cur === k ? 'on' : ''}" href="#/cleanup?tab=${k}">${l}</a>`).join('')}</div>`;
 }
 const pager = (base, page, total) => {
@@ -222,6 +224,7 @@ async function cleanup(token, q) {
   const head = `<div class="page-h"><h1>Clean-up</h1><p class="muted" style="margin:6px 0 0">Fix what the Last.fm export or Spotify got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
   if (tab === 'dups') return head + await dupsTab(q);
   if (tab === 'mb') return head + await mbTab(q);
+  if (tab === 'comp') return head + await compTab(q);
   return head + await noAlbumTab(q);
 }
 
@@ -237,15 +240,35 @@ async function noAlbumTab(q) {
       <span class="tt">${link('track', it.track_id, it.track)}</span>
       <span class="ar">${link('artist', it.artist_id, it.artist)} <a class="flt" href="#/cleanup?tab=noalbum&artist_id=${it.artist_id}" title="Only this artist">⌖</a></span>
       <span class="cn num" title="Scrobbles with no album">${fmt(it.n_without)}${it.n_with ? ` <i>of ${fmt(it.n_without + it.n_with)}</i>` : ''}</span>
-      <span class="sg">${s ? `→ <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}</i>` : '<i class="muted">no suggestion</i>'}</span>
-      <span class="ac">${s ? `<button data-ad="na-apply" data-id="${it.track_id}" data-album="${s.album_id}">Apply</button>` : ''}<button data-ad="na-choose" data-id="${it.track_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
+      <span class="sg">${s ? `→ <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}${s.strong ? '' : ' · one source only'}</i>` : '<i class="muted">no suggestion</i>'}</span>
+      <span class="ac">${s ? `<button data-ad="na-apply" data-id="${it.track_id}" data-album="${s.album_id ?? ''}" data-name="${esc(s.album)}">Apply</button>` : ''}<button data-ad="na-choose" data-id="${it.track_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
   }).join('');
-  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks have scrobbles without an album (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion.</div>
+  const ex = d.ext?.enabled && d.ext.total ? `<div class="muted" style="font-size:13px;margin-top:4px">Deezer / iTunes second opinion: ${fmt(d.ext.checked)} of ${fmt(d.ext.total)} tracks checked${d.ext.running ? ' (running)' : ''}. A suggestion two sources agree on counts; a single Deezer or iTunes hit is shown but not applied in bulk.</div>` : '';
+  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks have scrobbles without an album (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion.${ex}</div>
     <div class="cu-act">${!artistId && !search && !only && d.with_suggestion ? `<button class="pri" data-ad="na-all" data-n="${d.with_suggestion}">Apply all ${fmt(d.with_suggestion)} suggestions</button>` : ''}${bulk}</div></div>
     <div class="bar-tools"><input type="search" id="naq" value="${esc(search)}" placeholder="Search track or artist" data-base="${esc(base.replace(/&q=[^&]*/, ''))}">
       <label class="chk" style="margin:0"><input type="checkbox" id="naonly" ${only ? 'checked' : ''}> Only with a suggestion</label>
       ${artistId ? '<a class="btn" href="#/cleanup?tab=noalbum">Show all artists</a>' : ''}</div>
     ${d.items.length ? `<div class="na head"><span>Track</span><span>Artist</span><span class="cn">No album</span><span>Suggested album</span><span></span></div>${rows}${pager(base, page, d.total)}` : '<div class="muted" style="padding:30px 0">Nothing here. 🎉</div>'}`;
+}
+
+async function compTab(q) {
+  const page = pageNo(q), search = q.get('q') || '';
+  const d = await F.api('/api/admin/compilations', { limit: PS, offset: page * PS, q: search });
+  const base = `#/cleanup?tab=comp${search ? `&q=${encodeURIComponent(search)}` : ''}`;
+  const rows = d.items.map(it => {
+    const s = it.suggestion;
+    return `<div class="na">
+      <span class="tt">${link('track', it.track_id, it.track)}</span>
+      <span class="ar">${link('artist', it.artist_id, it.artist)}</span>
+      <span class="cn num" title="Scrobbles filed under the compilation">${fmt(it.n)}</span>
+      <span class="sg">${link('album', it.album_id, it.album)}${s ? ` → <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}</i>` : ' <i class="muted">· no suggestion</i>'}</span>
+      <span class="ac">${s ? `<button data-ad="comp-apply" data-id="${it.track_id}" data-from="${it.album_id}" data-album="${s.album_id ?? ''}" data-name="${esc(s.album)}">Apply</button>` : ''}<button data-ad="comp-choose" data-id="${it.track_id}" data-from="${it.album_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
+  }).join('');
+  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks are filed under <b class="num">${fmt(d.albums)}</b> albums MusicBrainz marks as compilations (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion for the original album.
+      <div class="muted" style="font-size:13px;margin-top:4px">Only the scrobbles under the compilation move; nothing changes without your click. The list grows as MusicBrainz lookups run.</div></div></div>
+    <div class="bar-tools"><input type="search" id="compq" value="${esc(search)}" placeholder="Search track, artist or album" data-base="#/cleanup?tab=comp"></div>
+    ${d.items.length ? `<div class="na head"><span>Track</span><span>Artist</span><span class="cn">Scrobbles</span><span>Compilation → original album</span><span></span></div>${rows}${pager(base, page, d.total)}` : '<div class="muted" style="padding:30px 0">Nothing here. 🎉</div>'}`;
 }
 
 async function dupsTab(q) {
@@ -328,7 +351,9 @@ const H = {
   setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
   image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
-  'na-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: +b.dataset.album, scope: 'missing' }], 'Album set'),
+  'na-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, scope: 'missing' }], 'Album set'),
+  'comp-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, from_album_id: +b.dataset.from }], 'Moved to the original album'),
+  'comp-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Original album for “${b.dataset.track}”.`, +b.dataset.from),
   'na-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.track}”.`),
   'na-bulk': b => setAlbumDialog(b.dataset.ids.split(',').map(Number), +b.dataset.artistId, b.dataset.artist, `Album for ${b.dataset.ids.split(',').length} tracks.`),
   'na-all': b => modal('Apply all suggestions', `<p style="margin:0 0 8px">This sets the album for <b>${fmt(b.dataset.n)}</b> tracks that have no album on some scrobbles, using the album the same track already has on its other scrobbles (or the MusicBrainz tracklist).</p><p class="muted" style="margin:0">One undo step reverts all of it.</p>`, [

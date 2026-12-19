@@ -278,8 +278,12 @@ def _set_album(lib, idx, p):
             continue
         if al is not None and (a, al) not in lib.albums:
             lib.albums[(a, al)] = [it.get("al_name") or al, None]
+        frm = it.get("from_al")  # only the scrobbles filed under this album (moving a track off a compilation)
         for r in rows:
-            if p.get("scope") == "all" or r[2] is None:
+            if frm is not None:
+                if r[2] == frm:
+                    r[2] = al
+            elif p.get("scope") == "all" or r[2] is None:
                 r[2] = al
         done += 1
     if not done:

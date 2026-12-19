@@ -44,7 +44,7 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 | `merge_album` | `a`, `from`, `into` |
 | `merge_track` | `a`, `from`, `into` |
 | `rename` | `kind`, `a`, `k`, `name`: display name only, the key stays |
-| `set_album` | `items: [{a, t, al, al_name}]`, `scope: missing | all`; creates the album if needed, `al: null` clears |
+| `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
 | `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track |
 
 The UI speaks ids; `admin.to_ops` translates them to keys and writes a human label. An op is never deleted:
@@ -105,8 +105,28 @@ normalised-title check, then a lookup with sub-resources (`aliases`, `tags`, `ge
 zlib-compressed in `mb_raw`; derived tables are `mb_genre` (for genre stats) and `track_len` (track lengths, also
 filled from release tracklists). Anything not found is stored as `none` so it is not asked again.
 
+Recordings: the search asks for 25 hits and `pick_recording` ranks those with score >= 90 and an equal normalised
+title by (released on the scrobbled album, on an ordinary Album / EP / Single release group without secondary types,
+has a length, search order). The scrobbled album is the one the track has most scrobbles with (`main_albums`);
+titles are compared with `album_key` (edition tags, " - Single", case, punctuation and ё / е ignored). A Last.fm MBID
+whose recording is not on that album triggers one search, and the found recording wins if it is on the album.
+Track lookups include `release-groups`, so every release carries its primary and secondary types.
+`python app/mb.py mismatched N` / `recheck N` list and re-look-up stored tracks that predate this; recheck refuses
+to run while the server answers on its port.
+
 Never add a second caller (for example another server instance, or tests, against musicbrainz.org): the limit
 is per client. A throwaway test instance must set `FOUNDFM_NO_MB=1`.
+
+## Deezer / iTunes (`app/ext.py`)
+
+One daemon thread over the tracks that have scrobbles but never an album, most scrobbles first. Per track it asks
+Deezer search (plain "artist track" words; the `artist:"…" track:"…"` syntax returned nothing in December 2026) and
+iTunes Search (`entity=song`, `country=ru` for Cyrillic artists, Various Artists collections skipped, earliest
+`releaseDate` wins). A hit needs the same artist and the same title after dropping "feat." and edition tags. Results
+(hit or none) go to `data/ext.db` `hits(track_id, source, status, album, …)`, so each track is asked once; 403 / 429 /
+503 back off two minutes. `admin._suggestion_rows` turns MusicBrainz tracklist, Deezer and iTunes into votes keyed by
+`album_key`; two votes (or MusicBrainz alone, as before) make a strong suggestion that **Apply all** may use.
+`FOUNDFM_NO_EXT=1` turns it off.
 
 ## Spotify (`app/spotify.py`)
 

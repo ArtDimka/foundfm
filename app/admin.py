@@ -1,7 +1,10 @@
 """FoundFM admin: turns UI requests (which speak ids) into edit-log operations (which speak keys),
 and builds the clean-up queues (tracks without album, possible duplicates, no MusicBrainz match)."""
 import difflib
+import json
 import re
+import sqlite3
+import zlib
 import shutil
 import time
 import urllib.parse
@@ -10,6 +13,7 @@ from collections import defaultdict
 
 import db as dbmod
 import edits
+import ext
 import mb
 
 IMG_DIR = dbmod.DATA / "img"
@@ -139,6 +143,15 @@ def _set_album_op(c, r):
     items = [{"a": t["akey"], "t": t["key"], "al": alk, "al_name": name} for t in tracks]
     who = f"{len(tracks)} track{'s' if len(tracks) != 1 else ''} of {tracks[0]['artist']}"
     label = f"Set album “{name}” for {who}" if name else f"Remove album from {who}"
+    if r.get("from_album_id") is not None:  # move only the scrobbles filed under this album (off a compilation)
+        frm = _album(c, int(r["from_album_id"]))
+        if frm["artist_id"] != tracks[0]["artist_id"]:
+            raise Bad("that album belongs to another artist")
+        if frm["key"] == alk:
+            raise Bad("the track is already on that album")
+        for it in items:
+            it["from_al"] = frm["key"]
+        label = f"Move {who} from “{frm['name']}” to “{name}”" if name else f"Remove album “{frm['name']}” from {who}"
     return "set_album", {"items": items, "scope": scope}, label
 
 
@@ -186,18 +199,45 @@ def _suggestion_rows(c, where="", args=()):
         "ORDER BY n_without DESC, ar.name COLLATE NOCASE, t.name COLLATE NOCASE", args).fetchall()
     best = _best_known_albums(c)
     names = {i: n for i, n in c.execute("SELECT id, name FROM albums")}
+    by_artist = _artist_albums(c)
     with_mb, out = _albums_with_mb(c), []
+    hits = ext.albums_for([r["tid"] for r in rows if r["tid"] not in best])
     for r in rows:
         sug = None
         if r["tid"] in best:
             al, n = best[r["tid"]]
-            sug = {"album_id": al, "album": names.get(al), "source": "other scrobbles of this track", "n": n}
+            sug = {"album_id": al, "album": names.get(al), "source": "other scrobbles of this track", "n": n,
+                   "strong": True}
         else:
+            # votes: MusicBrainz tracklist of one of the artist's albums, Deezer, iTunes (same album = same key)
+            votes = {}
             al = _mb_album_index(c, r["aid"], with_mb[r["aid"]]).get(_alnum(r["tname"])) if r["aid"] in with_mb else None
             if al:
-                sug = {"album_id": al, "album": names.get(al), "source": "MusicBrainz tracklist", "n": None}
+                votes.setdefault(mb.album_key(names.get(al)), []).append(("MusicBrainz tracklist", names.get(al), al))
+            for source, title in sorted(hits.get(r["tid"], {}).items()):
+                k = mb.album_key(title)
+                if k:
+                    votes.setdefault(k, []).append(({"deezer": "Deezer", "itunes": "iTunes"}[source], title, None))
+            if votes:
+                k, vs = max(votes.items(), key=lambda kv: (len(kv[1]), any(v[2] for v in kv[1])))
+                al = next((v[2] for v in vs if v[2]), None) or by_artist.get((r["aid"], k))
+                name = names.get(al) if al else vs[0][1]
+                sources = [v[0] for v in vs]
+                # strong = two sources agree, or MusicBrainz alone (as before); a lone Deezer / iTunes hit is shown
+                # but left out of "Apply all"
+                sug = {"album_id": al, "album": name, "source": " + ".join(sources), "n": None,
+                       "strong": len(vs) >= 2 or sources == ["MusicBrainz tracklist"]}
         out.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
                     "n_without": r["n_without"], "n_with": r["n_with"], "suggestion": sug})
+    return out
+
+
+def _artist_albums(c):
+    """(artist id, album_key) -> album id, to file a suggestion under an album the library already has."""
+    out = {}
+    for i, name, ar, n in c.execute("SELECT al.id, al.name, al.artist_id, COUNT(s.id) FROM albums al "
+                                    "LEFT JOIN scrobbles s ON s.album_id = al.id GROUP BY al.id ORDER BY 4 DESC"):
+        out.setdefault((ar, mb.album_key(name)), i)
     return out
 
 
@@ -211,7 +251,7 @@ def no_album(c, q):
     if q.get("only_suggested") == "1":
         rows = [r for r in rows if r["suggestion"]]
     total = len(rows)
-    sug = sum(1 for r in rows if r["suggestion"])
+    sug = sum(1 for r in rows if r["suggestion"] and r["suggestion"]["strong"])
     off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
     return {"total": total, "with_suggestion": sug, "scrobbles": sum(r["n_without"] for r in rows),
             "items": rows[off:off + lim]}
@@ -221,17 +261,97 @@ def _suggestions_op(c):
     items, names = [], defaultdict(int)
     for r in _suggestion_rows(c):
         s = r["suggestion"]
-        if not s:
+        if not s or not s["strong"]:
             continue
-        t, al = _track(c, r["track_id"]), _album(c, s["album_id"])
-        if t["artist_id"] != al["artist_id"]:
-            continue
-        items.append({"a": t["akey"], "t": t["key"], "al": al["key"], "al_name": al["name"]})
+        t = _track(c, r["track_id"])
+        if s["album_id"]:
+            al = _album(c, s["album_id"])
+            if t["artist_id"] != al["artist_id"]:
+                continue
+            items.append({"a": t["akey"], "t": t["key"], "al": al["key"], "al_name": al["name"]})
+        else:  # a new album named by two agreeing sources
+            name = _clean(s["album"])
+            items.append({"a": t["akey"], "t": t["key"], "al": " ".join(name.split()).casefold(), "al_name": name})
         names[t["artist_id"]] += 1
     if not items:
         return None
     return ("set_album", {"items": items, "scope": "missing"},
             f"Fill missing albums from suggestions: {len(items)} tracks of {len(names)} artists")
+
+
+# ---------------------------------------------------------------- queues: tracks on a compilation
+_comp_cache = {}
+
+
+def _compilations():
+    """album id -> MusicBrainz says its release group is a compilation (cached until mb.db changes)."""
+    stamp = mb.MB_DB.stat().st_mtime if mb.MB_DB.exists() else 0
+    if _comp_cache.get("stamp") == stamp:
+        return _comp_cache["ids"]
+    ids = set()
+    if stamp:
+        m = sqlite3.connect(f"file:{mb.MB_DB.as_posix()}?mode=ro", uri=True)
+        for lid, blob in m.execute("SELECT local_id, data FROM mb_raw WHERE kind = 'album' AND status = 'ok'"):
+            rg = json.loads(zlib.decompress(blob)).get("release-group") or {}
+            if "Compilation" in (rg.get("secondary-types") or []):
+                ids.add(lid)
+        m.close()
+    _comp_cache.update(stamp=stamp, ids=ids)
+    return ids
+
+
+def _original_release(track_id):
+    """The recording's earliest ordinary album (else EP, else single) from MusicBrainz, or None. Needs a track
+    looked up with release-groups (newer lookups); older ones carry no release types."""
+    _mbid, d = mb._blob("track", track_id)
+    best = None
+    for rel in (d or {}).get("releases") or []:
+        rg = rel.get("release-group") or {}
+        if rg.get("secondary-types") or rg.get("primary-type") not in ("Album", "EP", "Single"):
+            continue
+        rank = (("Album", "EP", "Single").index(rg["primary-type"]), rg.get("first-release-date") or rel.get("date") or "9999")
+        if best is None or rank < best[0]:
+            best = (rank, rg.get("title") or rel.get("title"))
+    return best[1] if best else None
+
+
+def compilations(c, q):
+    comp = _compilations()
+    if not comp:
+        return {"total": 0, "albums": 0, "scrobbles": 0, "with_suggestion": 0, "items": []}
+    marks = ",".join("?" * len(comp))
+    rows = c.execute(
+        "SELECT t.id tid, t.name tname, ar.id aid, ar.name artist, al.id alid, al.name alname, COUNT(*) n "
+        "FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = s.artist_id "
+        f"JOIN albums al ON al.id = s.album_id WHERE s.album_id IN ({marks}) GROUP BY t.id, al.id "
+        "ORDER BY n DESC, ar.name COLLATE NOCASE, t.name COLLATE NOCASE", list(comp)).fetchall()
+    other = {}
+    for tid, al, n in c.execute(f"SELECT track_id, album_id, COUNT(*) FROM scrobbles WHERE album_id IS NOT NULL "
+                                f"AND album_id NOT IN ({marks}) GROUP BY track_id, album_id", list(comp)):
+        if tid not in other or n > other[tid][1]:
+            other[tid] = (al, n)
+    names = {i: n for i, n in c.execute("SELECT id, name FROM albums")}
+    by_artist = _artist_albums(c)
+    items = []
+    for r in rows:
+        sug = None
+        if r["tid"] in other:
+            al, n = other[r["tid"]]
+            sug = {"album_id": al, "album": names.get(al), "source": "other scrobbles of this track", "n": n}
+        else:
+            title = _original_release(r["tid"])
+            if title and mb.album_key(title) != mb.album_key(r["alname"]):
+                al = by_artist.get((r["aid"], mb.album_key(title)))
+                sug = {"album_id": al, "album": names.get(al) if al else title, "source": "MusicBrainz: original release", "n": None}
+        items.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
+                      "album_id": r["alid"], "album": r["alname"], "n": r["n"], "suggestion": sug})
+    search = dbmod.fold((q.get("q") or "").strip())
+    if search:
+        items = [i for i in items if search in dbmod.fold(i["track"]) or search in dbmod.fold(i["artist"])
+                 or search in dbmod.fold(i["album"])]
+    off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
+    return {"total": len(items), "albums": len({i["album_id"] for i in items}), "scrobbles": sum(i["n"] for i in items),
+            "with_suggestion": sum(1 for i in items if i["suggestion"]), "items": items[off:off + lim]}
 
 
 # ---------------------------------------------------------------- queues: duplicates

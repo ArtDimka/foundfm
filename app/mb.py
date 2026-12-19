@@ -14,9 +14,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+import sys
+from pathlib import Path
 
-import config
-import db as dbmod
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python -I app/mb.py ...` from the project folder
+import config  # noqa: E402
+import db as dbmod  # noqa: E402
 
 MB_DB = dbmod.DATA / "mb.db"
 BASE = "https://musicbrainz.org/ws/2"
@@ -29,7 +32,8 @@ PATH = {"artist": "artist", "album": "release", "track": "recording"}
 INC = {
     "artist": "aliases tags genres ratings url-rels",
     "album": "recordings artist-credits labels release-groups genres tags url-rels",
-    "track": "artist-credits releases isrcs tags genres ratings url-rels work-rels artist-rels",
+    # release-groups: every release of the recording carries its type (Album / Single / Compilation / Live ...)
+    "track": "artist-credits releases release-groups isrcs tags genres ratings url-rels work-rels artist-rels",
 }
 
 STATE = {"running": False, "current": None, "last_error": None, "requests": 0, "started": None,
@@ -97,7 +101,51 @@ def _norm(s):
     return re.sub(r"[^\w]+", "", (s or "").casefold())
 
 
-def _search(kind, name, artist):
+# a release tag such as " - Remastered 2011" / "(Deluxe Edition)" (same rule as the clean-up queues)
+_RTAG = re.compile(r"\s*(?:-\s+|[\(\[])[^\(\)\[\]]*?\b(?:remaster(?:ed)?|deluxe|expanded|anniversary|reissue|"
+                   r"(?:special|collector'?s|legacy|bonus) edition|bonus tracks?(?: version)?)\b[^\(\)\[\]]*[\)\]]?\s*$", re.I)
+
+
+def album_key(s):
+    """Album titles compared across sources: no release tag, letters and digits only, case-folded, ё = е."""
+    prev = None
+    s = s or ""
+    while prev != s:
+        prev, s = s, _RTAG.sub("", s)
+        s = re.sub(r"\s+-\s+(?:single|ep)\s*$", "", s, flags=re.I)   # iTunes-style "Rise - Single"
+    return _norm(s.replace("ё", "е").replace("Ё", "Е"))
+
+
+def _studio(rel):
+    """A release of an ordinary album / EP / single (not a compilation, live, soundtrack, remix ... release)."""
+    rg = rel.get("release-group") or {}
+    return rg.get("primary-type") in ("Album", "EP", "Single") and not rg.get("secondary-types")
+
+
+def pick_recording(items, name, album=None):
+    """Recording search hits -> the best MBID or None. Among hits that match the title (score >= 90), prefer one
+    released on the album the user actually scrobbled; then one on an ordinary studio release; then one with a
+    length. Before this, the first hit won, which often was a live or compilation-only recording."""
+    want = album_key(album) if album else None
+    best, best_rank = None, None
+    for i, it in enumerate(items or []):
+        if it.get("score", 0) < 90 or _norm(it.get("title")) != _norm(name):
+            continue
+        rels = it.get("releases") or []
+        rank = (not (want and any(album_key(r.get("title")) == want for r in rels)),
+                not any(_studio(r) for r in rels), not it.get("length"), i)
+        if best_rank is None or rank < best_rank:
+            best, best_rank = it["id"], rank
+    return best
+
+
+def on_album(recording, album):
+    """Is the scrobbled album one of this recording's releases?"""
+    want = album_key(album)
+    return any(album_key(r.get("title")) == want for r in recording.get("releases") or [])
+
+
+def _search(kind, name, artist, album=None):
     """-> best matching MBID or None."""
     if kind == "artist":
         d = _get("artist", {"query": f'artist:"{_lucene(name)}"', "limit": 5})
@@ -110,25 +158,29 @@ def _search(kind, name, artist):
             if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
                 return it["id"]
     else:
-        d = _get("recording", {"query": f'recording:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 5})
-        best = None
-        for it in (d or {}).get("recordings", []):
-            if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
-                if it.get("length"):
-                    return it["id"]
-                best = best or it["id"]
-        return best
+        # one request; 25 hits so the right version (studio, on the scrobbled album) is usually among them
+        d = _get("recording", {"query": f'recording:"{_lucene(name)}" AND artist:"{_lucene(artist)}"', "limit": 25})
+        return pick_recording((d or {}).get("recordings", []), name, album)
     return None
 
 
-def fetch(kind, name, artist, mbid):
-    """-> (mbid_used, data or None). Direct lookup by the Last.fm MBID first, else search then lookup."""
+def fetch(kind, name, artist, mbid, album=None):
+    """-> (mbid_used, data or None). Direct lookup by the Last.fm MBID first, else search then lookup.
+    `album`: for a track, the album it was scrobbled with most (picks the matching recording)."""
     inc = {"inc": INC[kind]}
     if mbid:
         d = _get(f"{PATH[kind]}/{mbid}", inc)
         if d is not None:
+            if kind != "track" or not album or on_album(d, album):
+                return mbid, d
+            # Last.fm's recording MBID is not on the scrobbled album: a search may find the right version
+            found = _search(kind, name, artist, album)
+            if found and found != mbid:
+                d2 = _get(f"{PATH[kind]}/{found}", inc)
+                if d2 is not None and on_album(d2, album):
+                    return found, d2
             return mbid, d
-    found = _search(kind, name, artist)
+    found = _search(kind, name, artist, album)
     if found:
         d = _get(f"{PATH[kind]}/{found}", inc)
         if d is not None:
@@ -192,18 +244,29 @@ def _jobs():
     jobs = []
     for i, n, m, c in main.execute("SELECT a.id, a.name, a.mbid, COUNT(*) FROM scrobbles s JOIN artists a "
                                    "ON a.id = s.artist_id GROUP BY a.id"):
-        jobs.append((c, 0, "artist", i, n, "", m))
+        jobs.append((c, 0, "artist", i, n, "", m, None))
     for i, n, ar, m, c in main.execute("SELECT al.id, al.name, ar.name, al.mbid, COUNT(*) FROM scrobbles s "
                                        "JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id "
                                        "GROUP BY al.id"):
-        jobs.append((c, 1, "album", i, n, ar, m))
+        jobs.append((c, 1, "album", i, n, ar, m, None))
+    albums = main_albums(main)
     for i, n, ar, m, c in main.execute("SELECT t.id, t.name, ar.name, t.mbid, COUNT(*) FROM scrobbles s "
                                        "JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = t.artist_id "
                                        "GROUP BY t.id"):
-        jobs.append((c, 2, "track", i, n, ar, m))
+        jobs.append((c, 2, "track", i, n, ar, m, albums.get(i)))
     main.close()
     jobs.sort(key=lambda j: (-j[0], j[1], j[3]))
     return jobs
+
+
+def main_albums(main):
+    """track id -> the album name it was scrobbled with most (None when it never had one)."""
+    best = {}
+    for tid, name, n in main.execute("SELECT s.track_id, al.name, COUNT(*) FROM scrobbles s JOIN albums al "
+                                     "ON al.id = s.album_id GROUP BY s.track_id, s.album_id"):
+        if tid not in best or n > best[tid][1]:
+            best[tid] = (name, n)
+    return {t: v[0] for t, v in best.items()}
 
 
 def worker():
@@ -212,12 +275,12 @@ def worker():
     done = set(out.execute("SELECT kind, local_id FROM mb_raw"))
     jobs = _jobs()
     STATE.update(running=True, started=time.time(), total_jobs=len(jobs))
-    for _c, _o, kind, lid, name, artist, mbid in jobs:
+    for _c, _o, kind, lid, name, artist, mbid, album in jobs:
         if (kind, lid) in done:
             continue
         STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
         try:
-            used, data = fetch(kind, name, artist, mbid or None)
+            used, data = fetch(kind, name, artist, mbid or None, album)
             store(out, kind, lid, used, data)
             STATE["processed"] += 1
         except Exception as e:  # not cached; picked up again on the next start
@@ -324,3 +387,72 @@ def info(kind, lid):
                     credits=[{"role": r.get("type"), "name": (r.get("artist") or {}).get("name")}
                              for r in rels if r.get("artist")][:12])
     return base
+
+
+# ---------------------------------------------------------------- re-check tracks matched before pick_recording
+def _server_running():
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{config.CFG['port']}/api/summary", timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+def mismatched(limit):
+    """Tracks whose stored recording is not on the album they were scrobbled with most, most-played first."""
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    albums = main_albums(main)
+    meta = {i: (n, ar, m, c) for i, n, ar, m, c in main.execute(
+        "SELECT t.id, t.name, ar.name, t.mbid, COUNT(*) FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+        "JOIN artists ar ON ar.id = t.artist_id GROUP BY t.id")}
+    main.close()
+    c = sqlite3.connect(f"file:{MB_DB.as_posix()}?mode=ro", uri=True)
+    out = []
+    for lid, blob in c.execute("SELECT local_id, data FROM mb_raw WHERE kind = 'track' AND status = 'ok'"):
+        al = albums.get(lid)
+        if al and lid in meta:
+            d = json.loads(zlib.decompress(blob))
+            if not on_album(d, al):
+                n, ar, m, cnt = meta[lid]
+                out.append((cnt, lid, n, ar, m, al, [r.get("title") for r in d.get("releases") or []][:3]))
+    c.close()
+    out.sort(key=lambda x: -x[0])
+    return out[:limit]
+
+
+def recheck(limit):
+    """Look the `limit` most-played mismatched tracks up again with pick_recording. Run with the server STOPPED:
+    it is a MusicBrainz caller of its own and must never run next to the harvester."""
+    if _server_running():
+        raise SystemExit("FoundFM is running: stop it first (a second MusicBrainz caller would break the 1 req/s rule)")
+    if not CONTACT:
+        raise SystemExit("set `contact` in data/config.json first")
+    init_db()
+    out = sqlite3.connect(MB_DB, timeout=10)
+    report = []
+    for cnt, lid, name, artist, mbid, album, before in mismatched(limit):
+        t0 = time.time()
+        used, data = fetch("track", name, artist, mbid or None, album)
+        if data:
+            store(out, "track", lid, used, data)
+        ok = bool(data) and on_album(data, album)
+        report.append({"track": f"{artist} - {name}", "scrobbles": cnt, "album": album, "before": before,
+                       "now_on_album": ok, "now": [r.get("title") for r in (data or {}).get("releases") or []][:3]})
+        print(f"{'FIXED' if ok else 'same '} {artist} - {name} [{album}] {time.time() - t0:.0f}s, "
+              f"requests {STATE['requests']}, busy {STATE.get('busy', 0)}, max/s {STATE['max_per_sec']}", flush=True)
+    out.close()
+    return report
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "recheck":
+        rep = recheck(int(sys.argv[2]))
+        print(json.dumps({"checked": len(rep), "fixed": sum(r["now_on_album"] for r in rep)}))
+    elif len(sys.argv) == 3 and sys.argv[1] == "mismatched":
+        for row in mismatched(int(sys.argv[2])):
+            print(row)
+    else:
+        print("python app/mb.py mismatched N   list the N most-played tracks matched to a recording off their album\n"
+              "python app/mb.py recheck N      look them up again (server must be stopped)")
+        sys.exit(2)
