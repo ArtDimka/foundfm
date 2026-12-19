@@ -110,7 +110,9 @@ Clean-up queues:
   artist (or inside a three-letter bucket for artists). Albums and tracks are also grouped after `_untagged` strips a
   trailing release tag (remaster, deluxe, expanded, anniversary, special edition, bonus track; never remix / live /
   edit / acoustic / instrumental). A member whose scrobbles all came from Spotify (`sources`) moves its group to the
-  top and becomes the preselected `pick`, unless its name carries such a tag. Dismissed groups are remembered. The UI
+  top and becomes the preselected `pick`, unless its name carries such a tag. Entities whose `mb_raw` row has the same
+  MBID (status ok) form "same MusicBrainz entry" groups (`_mbids`). The cache is keyed by the mtime of both
+  `foundfm.db` and `mb.db`, so these groups appear as lookups finish. Dismissed groups are remembered. The UI
   collects marked groups and sends all their `merge` ops in one `POST ops` (one rebuild, one undo); it refuses to mark
   two groups that share a member, since merging both at once would chain.
 - **mb-missing**: artists, albums or tracks whose MusicBrainz lookup returned nothing, by play count.
