@@ -14,3 +14,7 @@ __pycache__/
 *.pyc
 .venv/
 run.sh
+
+# local autostart + backups (not part of the app)
+service/
+backups/
