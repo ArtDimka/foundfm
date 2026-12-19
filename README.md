@@ -61,7 +61,7 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Overview | Totals, scrobbles over time, top artists / tracks / albums for a period (7D to All, or a year), latest scrobbles, time listened |
 | Scrobbles | Full history, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
 | Artists, Albums, Tracks | Ranked lists with bars, filter, paging; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
-| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, tracklist, credits) |
+| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits). An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
 | Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
 
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still

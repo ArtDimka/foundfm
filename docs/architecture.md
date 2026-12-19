@@ -145,3 +145,8 @@ Admin routes: `GET spotify` (status), `GET spotify/callback`; `POST spotify/conn
 Plain JavaScript, hash routing, no framework or build. `app.js` renders the pages and exposes `window.FFM`;
 `admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
+
+The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist with the album's scrobbled tracks:
+titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
+scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
+back to the scrobbled tracks.
