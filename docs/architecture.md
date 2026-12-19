@@ -46,7 +46,7 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 | `merge_track` | `a`, `from`, `into` |
 | `rename` | `kind`, `a`, `k`, `name`: display name only, the key stays |
 | `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
-| `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track |
+| `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track (with `null` it is replayed at every rebuild, so later scrobbles of that track are dropped as well) |
 | `relink_track` | `a`, `t`, `to: {artist: {name, mbid}, track: {name, mbid}, album: {name, mbid} | null}`: every scrobble of the track moves to that artist / track / album (existing entries, found by MBID or key, are joined and get the MBID filled in; otherwise created); the old album is dropped from those scrobbles |
 | `relink_album` | `a`, `k`, `to: {name, mbid}`, `artist: {name, mbid} | null`: the album takes that name and MBID (joining an existing one); with `artist` the album and the tracks scrobbled on it move to that artist |
 | `relink_artist` | `a`, `to: {name, mbid}`: the artist takes that name and MBID, merging into an existing artist with that MBID or name |
@@ -95,7 +95,11 @@ Reads are checked against the `Host` header (DNS-rebinding guard). Writes also n
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
 `POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`; `GET no-album`, `compilations`,
-`duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`.
+`duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
+
+`GET track-totals?ids=1,2,3` returns the scrobble count of every listed track (all time) for the bulk-delete
+confirmation. The UI keeps the marked track ids in `DEL` (`admin.js`) across page changes and sends one `hide` op
+without `ts` per track in a single `POST ops`, so there is one rebuild and one undo.
 
 **Replace from MusicBrainz.** `POST mb-lookup {kind, url}` parses a pasted MusicBrainz link (`mb.parse_url`: artist,
 release, release-group or recording page, or a bare MBID; the page type must fit `kind`) and queues a one-off lookup

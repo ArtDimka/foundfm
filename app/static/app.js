@@ -197,14 +197,14 @@ const link = (kind, id, text, cls = '') => `<a href="#/${kind}/${id}" class="${c
 
 function rows(items, type, max) {
   const k = SING[type];
-  return `<div class="rows">${items.map(it => `
-    <div class="row">
-      <span class="rk">${it.rank}</span>
+  return `<div class="rows">${items.map(it => { const pk = k === 'track' && window.FFM_ADMIN ? FFM_ADMIN.pick(it) : ''; return `
+    <div class="row${pk ? ' pk' : ''}">
+      ${pk}<span class="rk">${it.rank}</span>
       ${art(k, it.id, it.name, 'sq')}
       <div class="tx"><b>${link(k, it.id, it.name)}</b>${it.artist ? `<i>${link('artist', it.artist_id, it.artist)}</i>` : ''}</div>
       <div class="bar"><u style="width:${Math.max(2, (it.c / (max || 1)) * 100)}%"></u></div>
       <span class="cn">${fmt(it.c)}</span>
-    </div>`).join('')}</div>`;
+    </div>`; }).join('')}</div>`;
 }
 function cards(items, type, cls = '') {
   const k = SING[type];
@@ -432,8 +432,8 @@ function albumTracks() {
   if (!tl.length) list = extra.map((p, i) => ({ ...p, n: i + 1 }));
   const played = list.filter(t => t.c).length;
   if (albSort === 'plays') list = [...list.filter(t => t.c).sort((a, b) => b.c - a.c || a.n - b.n), ...list.filter(t => !t.c)];
-  const row = t => `<div class="atr${t.c ? '' : ' off'}"><span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
-    <span class="len">${mmss(t.len)}</span><span class="pl">${t.c ? fmt(t.c) : ''}</span></div>`;
+  const row = t => { const pk = t.id && window.FFM_ADMIN ? FFM_ADMIN.pick({ id: t.id, name: t.name, artist: e.artist }) : ''; return `<div class="atr${t.c ? '' : ' off'}${pk ? ' pk' : ''}">${pk}<span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
+    <span class="len">${mmss(t.len)}</span><span class="pl">${t.c ? fmt(t.c) : ''}</span></div>`; };
   const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
   const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';

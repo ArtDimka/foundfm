@@ -230,6 +230,21 @@ body.admin .adm-toggle { background: var(--accent); border-color: var(--accent);
 .adm-bar button:hover, .btn:hover { border-color: var(--accent); color: var(--text); }
 .btn.off { opacity: .35; pointer-events: none; }
 body.admin .hr { grid-template-columns: 40px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 150px 26px; }
+.row.pk { grid-template-columns: 22px 34px 44px minmax(0, 1fr) minmax(70px, 28%) 64px; }
+.atr.pk { grid-template-columns: 22px 22px minmax(0, 1fr) 56px 64px; }
+.tpick { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.delbar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: var(--r); box-shadow: 0 14px 40px rgba(0, 0, 0, .55); max-width: calc(100vw - 24px); }
+.delbar[hidden] { display: none; }
+.delbar span { font-weight: 600; white-space: nowrap; }
+.delbar button { padding: 6px 13px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 13.5px; white-space: nowrap; }
+.delbar .danger { background: #b3261e; border-color: #b3261e; color: #fff; font-weight: 600; }
+.adm-bar .warnb:hover { border-color: #b3261e; color: #ff8a80; }
+.del-list { margin: 10px 0 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.del-list li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.del-list li:last-child { border-bottom: 0; }
+.del-list li span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.del-list li span:last-child { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hr .x { width: 24px; height: 24px; border-radius: 6px; background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; opacity: 0; }
 .hr:hover .x, .hr .x:focus { opacity: 1; }
 .hr .x:hover { color: var(--accent); background: var(--surface-2); }

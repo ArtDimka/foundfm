@@ -256,11 +256,47 @@ async function imgDone(kind, id, fn, text) {
   catch (e) { done(); toast(esc(e.message), { warn: true }); }
 }
 
+/* ---------------------------------------------------------------- delete whole tracks (marked in any track list) */
+const DEL = new Map();   // track id -> {name, artist}; survives page changes until deleted, cleared or edit mode ends
+const pick = it => (isOn() && it.id ? `<input type="checkbox" class="tpick" data-id="${it.id}" data-name="${esc(it.name)}" data-artist="${esc(it.artist ?? '')}" ${DEL.has(it.id) ? 'checked' : ''} aria-label="Select track “${esc(it.name)}”">` : '');
+function delBar() {
+  let bar = $('#delbar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'delbar';
+    bar.className = 'delbar';
+    document.body.appendChild(bar);
+  }
+  bar.hidden = !isOn() || !DEL.size;
+  bar.innerHTML = `<span>${fmt(DEL.size)} track${DEL.size === 1 ? '' : 's'} marked</span><button data-ad="del-clear">Clear</button><button class="danger" data-ad="del-go">Delete…</button>`;
+}
+function deleteTracksDialog(tracks) {
+  const ids = [...tracks.keys()];
+  const m = modal(ids.length === 1 ? 'Delete track' : `Delete ${fmt(ids.length)} tracks`, '<p class="muted" style="margin:0">Counting scrobbles…</p>', [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Delete', cls: 'danger', onClick: async ({ close }) => {
+      close();
+      const r = await runOps(ids.map(id => ({ type: 'hide', track_id: id })), ids.length === 1 ? 'Track deleted' : `${fmt(ids.length)} tracks deleted`);
+      if (r) { ids.forEach(id => DEL.delete(id)); delBar(); }
+    } },
+  ]);
+  const ok = $('.mact .danger', m.el);
+  ok.disabled = true;
+  F.api('/api/admin/track-totals', { ids: ids.join(',') }).then(d => {
+    if (!m.el.isConnected) return;
+    const list = d.items.map(i => `<li><span><b>${esc(i.name)}</b> <span class="muted">— ${esc(i.artist)}</span></span><span>${fmt(i.n)}</span></li>`).join('');
+    $('.mb', m.el).innerHTML = `<p style="margin:0">Delete <b>${fmt(d.items.length)}</b> track${d.items.length === 1 ? '' : 's'} with all <b>${fmt(d.scrobbles)}</b> scrobbles (every year, not just the period shown)?</p>
+      <ul class="del-list">${list}</ul>
+      <p class="muted" style="font-size:13px;margin:10px 0 0">Your CSV is not touched; one undo brings everything back. Scrobbles of the same track that arrive later (Spotify) are dropped as well while this edit is active.</p>`;
+    ok.disabled = !d.items.length;
+  }).catch(e => { $('.mb', m.el).innerHTML = `<p class="rl-err" style="margin:0">${esc(e.message)}</p>`; });
+}
+
 /* ---------------------------------------------------------------- pieces used by the normal pages */
 function entityBar(kind, e) {
   if (!isOn()) return '';
   const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
-  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}
+  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}${kind === 'track' ? a('deltrack', 'Delete track…', 'class="warnb"') : ''}
     ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}
     <span class="srcs" data-kind="${kind}" data-id="${e.id}"></span></div>`;
 }
@@ -455,10 +491,13 @@ const tile = (v, l) => `<div class="tile"><b class="num">${v}</b><span>${l}</spa
 
 /* ---------------------------------------------------------------- events */
 const H = {
-  toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } apply(); F.route(); },
+  toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } if (!isOn()) DEL.clear(); apply(); delBar(); F.route(); },
   rename: b => renameDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   merge: b => mergeDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artistId ? +b.dataset.artistId : null),
   setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
+  deltrack: b => deleteTracksDialog(new Map([[+b.dataset.id, { name: b.dataset.name, artist: b.dataset.artist }]])),
+  'del-clear': () => { DEL.clear(); document.querySelectorAll('.tpick').forEach(x => { x.checked = false; }); delBar(); },
+  'del-go': () => deleteTracksDialog(DEL),
   relink: b => relinkDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artist),
   image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
@@ -521,6 +560,12 @@ document.addEventListener('dragover', e => { if (e.target.closest?.('#sp-drop'))
 document.addEventListener('dragleave', e => { e.target.closest?.('#sp-drop')?.classList.remove('over'); });
 document.addEventListener('drop', e => { if (e.target.closest?.('#sp-drop')) { e.preventDefault(); spImport(e.dataTransfer.files); } });
 document.addEventListener('change', e => {
+  if (e.target.classList?.contains('tpick')) {
+    const d = e.target.dataset;
+    if (e.target.checked) DEL.set(+d.id, { name: d.name, artist: d.artist }); else DEL.delete(+d.id);
+    document.querySelectorAll(`.tpick[data-id="${d.id}"]`).forEach(x => { x.checked = e.target.checked; });
+    delBar();
+  }
   if (e.target.id === 'sp-file') spImport(e.target.files);
   if (e.target.id === 'naonly') {
     const base = $('#naq').dataset.base.replace(/&only=1/, '');
@@ -535,8 +580,8 @@ document.addEventListener('keydown', e => {
 });
 
 window.FFM_ADMIN = {
-  on: isOn, entityBar, rowTool,
-  afterRender() { apply(); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
+  on: isOn, entityBar, rowTool, pick,
+  afterRender() { apply(); delBar(); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
 };
 window.FFM_PAGES = {
   cleanup: async (token, q) => cleanup(token, q),

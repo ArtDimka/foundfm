@@ -125,6 +125,24 @@ def to_ops(c, requests):
     return out
 
 
+def track_totals(c, q):
+    """What deleting whole tracks would take with it: [{id, name, artist, n}] (every scrobble counts, not a period)."""
+    try:
+        ids = sorted({int(i) for i in (q.get("ids") or "").split(",") if i.strip()})
+    except ValueError:
+        raise Bad("bad track ids")
+    if not ids:
+        raise Bad("no tracks selected")
+    if len(ids) > 5000:
+        raise Bad("too many tracks at once")
+    marks = ",".join("?" * len(ids))
+    items = [dict(r) for r in c.execute(
+        f"SELECT t.id, t.name, ar.name artist, COUNT(s.track_id) n FROM tracks t JOIN artists ar ON ar.id = t.artist_id "
+        f"LEFT JOIN scrobbles s ON s.track_id = t.id WHERE t.id IN ({marks}) GROUP BY t.id "
+        f"ORDER BY n DESC, t.name COLLATE NOCASE", ids)]
+    return {"items": items, "scrobbles": sum(i["n"] for i in items)}
+
+
 def _set_album_op(c, r):
     tracks = [_track(c, int(i)) for i in r.get("tracks", [])]
     if not tracks:

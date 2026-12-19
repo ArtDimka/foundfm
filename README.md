@@ -12,7 +12,8 @@ API needs a Pro subscription. FoundFM does three things on your own machine:
   Spotify's full streaming history files, so the library keeps growing after your last Last.fm export and gaps get
   filled. Plays that are already in the export are not counted twice. See [Spotify scrobbling](#spotify-scrobbling).
 - **Fixes the history.** Merge duplicate artists, give orphan tracks an album, rename, delete a scrobble, swap an
-  image, replace a wrongly filed track, album or artist with the one a MusicBrainz link points at. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
+  image, delete whole tracks in bulk, replace a wrongly filed track, album or artist with the one a MusicBrainz link
+  points at. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
   modified.
 
 - Zero dependencies: Python standard library, SQLite, plain JavaScript. No build step, no Docker.
@@ -118,7 +119,15 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
 
 A preview shows what will change before anything is saved. It is one undoable step like any other edit.
 
-Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s),
+**Deleting whole tracks.** In edit mode every track in a list (Tracks, an artist's top tracks, an album's tracklist,
+the overview) has a checkbox. Mark any number of tracks, on one page or across pages, then press **Delete…** in the
+bar at the bottom: the confirmation lists each track with its total scrobble count (all years, not the period
+shown) and one rebuild removes them all, undoable in one click. A track page has **Delete track…** for a single
+one. Scrobbles of a deleted track that arrive later (Spotify) are dropped too while the edit is active; undo it to
+get the track back.
+
+Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s) or
+whole tracks,
 change or reset an artist / album image (upload, drag and drop, or a link).
 
 Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of the CSV at every rebuild, so they

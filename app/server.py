@@ -661,6 +661,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.mb_missing(c, flat)
             elif p == "/api/admin/mb-lookup":
                 res = admin.relink_preview(c, _kind(flat.get("kind")), int(flat["id"]), flat.get("key"))
+            elif p == "/api/admin/track-totals":
+                res = admin.track_totals(c, flat)
             elif p == "/api/admin/pick":
                 res = admin.pick(c, flat)
             elif p == "/api/admin/history":
