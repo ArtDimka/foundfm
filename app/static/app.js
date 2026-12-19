@@ -251,7 +251,7 @@ function aboutBlock(kind, m) {
   }
   const links = (m.links || []).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.type)}</a>`).join('');
   const rel = kind === 'track' && m.releases?.length ? `<div class="kv"><span>Releases</span><b>${m.releases.map(r => esc([r.title, r.date].filter(Boolean).join(' · '))).join('<br>')}</b></div>` : '';
-  const tl = kind === 'album' && m.tracklist?.length ? `<details class="tl"><summary>Tracklist (${m.tracklist.length})</summary><ol>${m.tracklist.map(t => `<li><span>${esc(t.title)}</span><i>${mmss(t.length)}</i></li>`).join('')}</ol></details>` : '';
+  const tl = '';  // the album tracklist lives in the Tracks section (albumTracks)
   return sec('About', `<div class="about">${chips(m.genres, 'g')}${chips((m.tags || []).filter(t => !(m.genres || []).includes(t)), 't')}
     <div class="kvs">${kv}${rel}</div>${tl}
     <div class="links"><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">MusicBrainz</a>${links}</div></div>`);
@@ -398,8 +398,8 @@ async function pEntity(kind, id, token) {
     body += `<div class="cols">${sec('Top tracks', rows(e.top_tracks.slice(0, 12).map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx), allT)}
       ${sec('Albums', e.albums.length ? cards(e.albums.slice(0, 6).map(a => ({ ...a, artist: null })), 'albums', 'g3') : '<div class="muted">No albums tagged</div>', allA)}</div>`;
   } else if (kind === 'album') {
-    const mx = e.tracks[0]?.c || 1;
-    body += sec('Tracks', rows(e.tracks.map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx));
+    ALB = e; albSort = 'album';
+    body += `<div id="albtracks">${albumTracks()}</div>`;
   } else if (e.albums.length) {
     body += sec('Appears on', rows(e.albums.map((a, i) => ({ ...a, rank: i + 1, artist: e.artist, artist_id: e.artist_id })), 'albums', e.albums[0].c));
   }
@@ -409,6 +409,33 @@ async function pEntity(kind, id, token) {
     ${body}
     ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
 }
+
+/* album page: the release's tracklist (MusicBrainz) merged with the scrobbles; played tracks lit, never played dimmed */
+let ALB = null, albSort = 'album';
+// one track under two spellings: letters and digits only, no "feat. …" / "п.у. …", ё = е
+const tkey = s => (s || '').replace(/\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)(?![\p{L}]).*$/iu, '')
+  .normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
+function albumTracks() {
+  const e = ALB, tl = e.mb?.tracklist || [];
+  const plays = new Map();
+  e.tracks.forEach(t => { const k = tkey(t.name), p = plays.get(k); if (p) p.c += t.c; else plays.set(k, { id: t.id, name: t.name, c: t.c }); });
+  const used = new Set();
+  let list = tl.map(t => { const p = plays.get(tkey(t.title)); if (p) used.add(tkey(t.title)); return { n: t.n, name: t.title, len: t.length, c: p ? p.c : 0, id: p?.id }; });
+  const extra = [...plays.entries()].filter(([k]) => !used.has(k)).map(([, p]) => p).sort((a, b) => b.c - a.c);
+  if (!tl.length) list = extra.map((p, i) => ({ ...p, n: i + 1 }));
+  const played = list.filter(t => t.c).length;
+  if (albSort === 'plays') list = [...list.filter(t => t.c).sort((a, b) => b.c - a.c || a.n - b.n), ...list.filter(t => !t.c)];
+  const row = t => `<div class="atr${t.c ? '' : ' off'}"><span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
+    <span class="len">${mmss(t.len)}</span><span class="pl">${t.c ? fmt(t.c) : ''}</span></div>`;
+  const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
+  const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
+  const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
+  return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div></section>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('#albsort button');
+  if (b && ALB) { albSort = b.dataset.as; $('#albtracks').innerHTML = albumTracks(); }
+});
 
 /* ---------------------------------------------------------------- search */
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };

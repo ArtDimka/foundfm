@@ -105,6 +105,17 @@ nav a.on { color: var(--text); background: var(--surface-2); }
 .row .bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
 .row .bar u { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .row .cn { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.atr-sum { font-size: 13.5px; font-weight: 400; margin-left: 8px; }
+.atrs { display: flex; flex-direction: column; }
+.atr { display: grid; grid-template-columns: 34px minmax(0, 1fr) 56px 64px; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 9px; }
+.atr:hover { background: var(--surface); }
+.atr .n { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
+.atr .t { font-weight: 570; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.atr .len { color: var(--faint); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.atr .pl { text-align: right; font-variant-numeric: tabular-nums; }
+.atr.off { opacity: .35; }
+.atr.off .t { font-weight: 400; }
+.atr-x { color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; margin: 18px 10px 6px; }
 
 .hist { display: flex; flex-direction: column; }
 .hr { display: grid; grid-template-columns: 40px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 150px; align-items: center; gap: 14px; padding: 6px 10px; border-radius: 8px; }
