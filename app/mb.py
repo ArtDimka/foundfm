@@ -43,6 +43,7 @@ _recent = collections.deque(maxlen=12)
 # "Refresh data" requests from the UI: looked up again (cache ignored) before the next harvest job, oldest first.
 # Same thread, same _get, so the 1 request per second rule holds.
 _prio = collections.deque()
+_bulk = collections.deque()   # bulk refreshes (request(..., bulk=True)): after the manual ones, before the harvest
 _prio_cv = threading.Condition()
 AFTER_REFRESH = []   # callbacks(kind, local_id) run after a refresh is stored (the server re-fetches the image)
 
@@ -118,6 +119,7 @@ def album_key(s):
     while prev != s:
         prev, s = s, _RTAG.sub("", s)
         s = re.sub(r"\s+-\s+(?:single|ep)\s*$", "", s, flags=re.I)   # iTunes-style "Rise - Single"
+        s = re.sub(r"\s+[\(\[]?ep[\)\]]?\s*$", "", s, flags=re.I)       # "Hue EP" = "Hue", "Boomerang (EP)"
     return _norm(s.replace("ё", "е").replace("Ё", "Е"))
 
 
@@ -299,33 +301,48 @@ def _job_for(kind, lid):
 def _lookup(out, kind, lid, name, artist, mbid, album):
     STATE["current"] = f"{kind}: {artist + ' - ' if artist else ''}{name}"
     used, data = fetch(kind, name, artist, mbid or None, album)
-    store(out, kind, lid, used, data)
+    if data is None and out.execute("SELECT 1 FROM mb_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
+                                    (kind, lid)).fetchone():
+        # a refresh / recheck that finds nothing keeps the earlier answer, only the check date moves
+        out.execute("UPDATE mb_raw SET checked_at = ? WHERE kind = ? AND local_id = ?", (int(time.time()), kind, lid))
+        out.commit()
+    else:
+        store(out, kind, lid, used, data)
     STATE["processed"] += 1
 
 
-def request(kind, lid):
-    """Queue one entity for a fresh lookup, ahead of the harvest. -> its place in the queue (1 = next)."""
+def request(kind, lid, bulk=False):
+    """Queue one entity for a fresh lookup, ahead of the harvest. Manual requests go before bulk ones.
+    -> its place in the queue (1 = next)."""
     with _prio_cv:
-        if (kind, lid) not in _prio:
-            _prio.append((kind, lid))
+        key = (kind, lid)
+        if key not in _prio and not (bulk and key in _bulk):
+            if bulk:
+                _bulk.append(key)
+            else:
+                _prio.append(key)
+                if key in _bulk:
+                    _bulk.remove(key)
         _prio_cv.notify()
-        return list(_prio).index((kind, lid)) + 1
+        q = list(_prio) + list(_bulk)
+        return q.index(key) + 1
 
 
 def queued(kind, lid):
     """-> place in the refresh queue (1 = next), 0 = being looked up right now, None = not queued."""
     if STATE.get("refreshing") == (kind, lid):
         return 0
-    q = list(_prio)
+    q = list(_prio) + list(_bulk)
     return q.index((kind, lid)) + 1 if (kind, lid) in q else None
 
 
 def _drain(out, done):
     while True:
         with _prio_cv:
-            if not _prio:
+            src = _prio if _prio else _bulk if _bulk else None
+            if src is None:
                 return
-            kind, lid = _prio[0]
+            kind, lid = src[0]
             STATE["refreshing"] = (kind, lid)
         try:
             job = _job_for(kind, lid)
@@ -342,8 +359,8 @@ def _drain(out, done):
             time.sleep(5)
         finally:
             with _prio_cv:
-                if _prio and _prio[0] == (kind, lid):
-                    _prio.popleft()
+                if src and src[0] == (kind, lid):
+                    src.popleft()
                 STATE["refreshing"] = None
 
 
@@ -365,7 +382,7 @@ def worker():
     STATE.update(running=False, current=None)
     while True:  # harvest finished: keep serving refresh requests
         with _prio_cv:
-            while not _prio:
+            while not _prio and not _bulk:
                 _prio_cv.wait()
         _drain(out, done)
         STATE["current"] = None
@@ -405,7 +422,7 @@ def status():
     total = sum(tot.values())
     return {"kinds": kinds, "done": done, "total": total, "running": STATE["running"], "current": STATE["current"],
             "last_error": STATE["last_error"], "requests": STATE["requests"], "busy_responses": STATE.get("busy", 0), "max_requests_in_1s": STATE["max_per_sec"],
-            "tracks_with_length": ln[0], "enabled": bool(CONTACT),
+            "tracks_with_length": ln[0], "enabled": bool(CONTACT), "queued": len(_prio) + len(_bulk),
             "eta_hours": _eta(total - done),
             "min_interval_s": MIN_INTERVAL}
 

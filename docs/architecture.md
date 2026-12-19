@@ -88,7 +88,10 @@ token lives in `data/admin.token` and is served to same-origin JavaScript by `GE
 puts the entity at the end of the *refresh* queue of each worker: `mb.request` (cache ignored; the image is fetched
 again through `mb.AFTER_REFRESH` once the answer is stored, or right away when MusicBrainz is off) and, for tracks,
 `ext.request`. Both workers drain their refresh queue before every regular job and keep waiting for refreshes after
-the harvest is done; the in-flight job is never interrupted. Refreshed images overwrite the cache only on success.
+the harvest is done; the in-flight job is never interrupted. Refreshed images overwrite the cache only on success, and
+a MusicBrainz refresh that finds nothing keeps the earlier answer (only `checked_at` moves). `{bulk: true}` queues a
+MusicBrainz-only refresh behind all manual ones (for scripts that re-check many entities); `/api/mb` `queued` counts
+both queues.
 The Spotify routes are listed under [Spotify](#spotify-appspotifypy).
 
 Clean-up queues:

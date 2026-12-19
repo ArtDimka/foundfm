@@ -503,8 +503,13 @@ def _kind(k):
     return k
 
 
-def refresh(kind, eid):
-    """'Refresh data': everything for this entity goes to the front of its source's queue (rate limits stay)."""
+def refresh(kind, eid, bulk=False):
+    """'Refresh data': everything for this entity goes to the front of its source's queue (rate limits stay).
+    bulk: MusicBrainz only, queued behind the manual refreshes (for scripts re-checking many entities)."""
+    if bulk:
+        if not mb.STATE.get("enabled_worker"):
+            raise admin.Bad("MusicBrainz lookups are off")
+        return {"queued": mb.request(kind, eid, bulk=True)}
     if mb.STATE.get("enabled_worker"):
         mb.request(kind, eid)       # the image follows once MusicBrainz is stored (AFTER_REFRESH)
     else:
@@ -669,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
                 admin.save_image(q.get("kind", ""), int(q["id"]), data)
                 return self.send_json({"ok": True})
             if p == "/api/admin/refresh":
-                return self.send_json(refresh(_kind(body.get("kind")), int(body["id"])))
+                return self.send_json(refresh(_kind(body.get("kind")), int(body["id"]), bool(body.get("bulk"))))
             if p == "/api/admin/image-reset":
                 admin.reset_image(body["kind"], int(body["id"]))
                 return self.send_json({"ok": True})

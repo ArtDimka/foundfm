@@ -198,6 +198,32 @@ class RefreshQueue(Base):
         self.assertEqual(mb.entry("track", tr["Hero"])["mbid"], "new")
         self.assertEqual(mb.entry("artist", 999)["status"], "missing")
 
+    def test_refresh_finding_nothing_keeps_the_old_answer(self):
+        self.build()
+        tid = self.ids("tracks")["Hero"]
+        self.store_mb("track", tid, {"title": "Hero", "releases": []})
+        with mock.patch.object(mb, "fetch", lambda *a, **k: (None, None)):
+            mb.request("track", tid)
+            out = sqlite3.connect(mb.MB_DB)
+            mb._drain(out, set())
+            out.close()
+        self.assertEqual(mb.entry("track", tid)["status"], "ok")
+
+    def test_manual_refresh_goes_before_bulk(self):
+        self.build()
+        tr = self.ids("tracks")
+        seen = []
+        with mock.patch.object(mb, "fetch", lambda kind, name, *a, **k: seen.append(name) or (None, None)):
+            mb.request("track", tr["Hero"], bulk=True)
+            mb.request("track", tr["Monster"], bulk=True)
+            self.assertEqual(mb.request("track", tr["Lucy"]), 1)
+            self.assertEqual(mb.queued("track", tr["Monster"]), 3)
+            out = sqlite3.connect(mb.MB_DB)
+            mb._drain(out, set())
+            out.close()
+        self.assertEqual(seen, ["Lucy", "Hero", "Monster"])
+        self.assertEqual(mb.album_key("Hue EP"), mb.album_key("Hue"))
+
     def test_ext_refresh_asks_both_sources_again(self):
         self.build()
         tid = self.ids("tracks")["Lucy"]
