@@ -15,7 +15,7 @@ original CSV is never modified.
 
 ## Quick start
 
-You need Python 3.10 or newer (developed and tested on 3.14; there is nothing to install).
+You need Python 3.10 or newer (tested on 3.10, 3.11 and 3.14; there is nothing to install).
 
 1. **Get your data** as CSV, see [Getting your scrobbles](#getting-your-scrobbles).
 2. Put the file in the project folder, named like `recenttracks-<yourname>.csv`.
@@ -131,12 +131,16 @@ uses their own app; the Client ID is not shared.
 - The same play seen live and in an imported file is counted once (the imported copy stays). Both know when the
   play ended, so they are matched on the end time.
 - Matching is one to one, so playing a track twice in a row keeps both plays.
+- A name Spotify spells differently from Last.fm (beyond case, spaces, punctuation and "feat.") becomes a separate
+  artist, album or track. Such groups are listed first under **Clean-up → Possible duplicates**, see
+  [Edit mode](#edit-mode).
 
 Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, delete) apply to
 them like to any other scrobble, and they survive a rebuild: the raw plays are kept in `data/spotify.db`.
 
 Limits: polling only works while FoundFM is running. 50 plays is about 2 to 3 hours of listening, so if the server
-is off longer than that, the plays in between are only recovered by a later history import. `FOUNDFM_NO_SPOTIFY=1`
+is off longer than that, the plays in between are only recovered by a later history import. Keep the server
+running, see [Running in the background](#running-in-the-background). `FOUNDFM_NO_SPOTIFY=1`
 switches all Spotify requests off (test instances).
 
 ## MusicBrainz details
@@ -198,16 +202,37 @@ year.
 python app/db.py          # rebuild data/foundfm.db from the CSV + Spotify plays + the edit log
 ```
 
-`data/spotify.db` is a source like the CSV (Spotify will not hand out old live plays again): back it up, never
-delete it.
-
 To bring in newer scrobbles, export again, replace the CSV, run the command above (or restart the server).
 Ids stay stable and your edits are replayed; check **History** for edits that no longer apply.
+
+## Backups
+
+`data/foundfm.db` and the artwork cache are derived and can be rebuilt. These cannot, so copy them regularly:
+
+| File | Why |
+| --- | --- |
+| `recenttracks-<user>.csv` | your Last.fm history (the exporter may stop working) |
+| `data/edits.db` | every edit you made |
+| `data/ids.db` | stable ids; without it MusicBrainz data and custom images no longer match |
+| `data/spotify.db` | Spotify plays; Spotify will not hand out old live plays again |
+| `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
+| `data/img/custom/` | images you set in edit mode |
+| `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |
+
+Copy the SQLite files with SQLite's backup API (`sqlite3 data/edits.db ".backup backups/edits.db"` or Python's
+`Connection.backup`) rather than a plain file copy while the server runs. `backups/` is git-ignored, so a dated
+backup folder inside the project never gets committed.
+
+## Running in the background
+
+Spotify polling needs the server running. Start it with your system's autostart (Task Scheduler at logon on
+Windows, a `systemd --user` service on Linux, a LaunchAgent on macOS) and let it restart the server if it exits.
+Run only one instance per data folder and port. `service/` is git-ignored for such local start-up scripts.
 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests          # edit-log engine, Spotify (against a fake Spotify)
+python -m unittest discover -s tests          # edit-log engine, clean-up queues, Spotify (against a fake Spotify)
 ```
 
 `tests/e2e_admin.py` exercises the admin API against a **throwaway instance**; its header explains how to start
@@ -228,11 +253,12 @@ tests/              unit tests and the admin end-to-end check
 docs/architecture.md
 AGENTS.md           instructions for an AI agent handling an export
 data/               your private library (git-ignored, never commit it)
+backups/, service/  local backups and start-up scripts (git-ignored)
 ```
 
 ## Privacy
 
-All data stays in `data/` and the CSV, both git-ignored. The only outgoing requests are to musicbrainz.org
+All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
 (names and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
 album names). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you

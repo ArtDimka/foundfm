@@ -11,7 +11,10 @@ get one) and wants it in FoundFM. Work through it in order and report real resul
   a couple of sample rows.
 - FoundFM talks to musicbrainz.org with a hard limit of **one request per second**. Do not call
   musicbrainz.org yourself while the server runs, and never start a second server instance without
-  `FOUNDFM_NO_MB=1`.
+  `FOUNDFM_NO_MB=1`. A second instance also needs `FOUNDFM_NO_SPOTIFY=1`: a copied Spotify login would poll and
+  rotate the real instance's tokens.
+- The server may already run under an autostart (check `GET http://127.0.0.1:8790/api/summary` first). Then restart it
+  through that, do not start another copy on the same port.
 - Settings live in `data/config.json` or environment variables (see README). Do not invent a `contact`; ask the user for
   theirs if MusicBrainz lookups are wanted.
 
@@ -42,9 +45,10 @@ Checks (use Python with the `csv` module, not line counting: fields contain comm
 
 1. Copy the file (do not move it) into the project folder as `recenttracks-<username>.csv`
    (drop the `-<number>` and the `.crdownload`). Keep the original download untouched.
-2. If a library already exists (`data/foundfm.db`), first copy `data/foundfm.db`, `data/ids.db` and
-   `data/edits.db` to a dated backup folder. Never delete `ids.db`: it keeps entity ids stable for the MusicBrainz data and
-   images.
+2. If a library already exists (`data/foundfm.db`), first copy `data/foundfm.db`, `data/ids.db`, `data/edits.db`,
+   `data/spotify.db` and `data/mb.db` to a dated folder under `backups/` (git-ignored; README, *Backups*). Never
+   delete `ids.db` (it keeps entity ids stable for the MusicBrainz data and images) or `spotify.db` (Spotify plays
+   that cannot be fetched again).
 3. If a CSV with that name already exists, archive the old one before replacing it.
 4. For a first run, create `data/config.json` with the user's `timezone`, `timezone_offset_hours` and optionally
    `contact` (README, *Configuration*). Ask rather than guess the timezone.
@@ -54,7 +58,7 @@ Checks (use Python with the `csv` module, not line counting: fields contain comm
 ```bash
 python -m unittest discover -s tests     # should pass before you touch real data
 python app/db.py                          # rebuild from the CSV + edit log
-python app/server.py                      # run in the background, port 8790
+python app/server.py                      # run in the background, port 8790 (unless an autostart already runs it)
 ```
 
 Then verify with real output:
@@ -69,7 +73,7 @@ Then verify with real output:
 ## 5. What to tell the user
 
 Report: rows imported, date range, new scrobbles since last time (if any), skipped edits (if any), where the backup
-is, whether MusicBrainz lookups are on (a `contact` is configured) and how many are done (`/api/mb`:
+is, how many Spotify scrobbles the library has (`spotify` in `/api/summary`) if Spotify is used, whether MusicBrainz lookups are on (a `contact` is configured) and how many are done (`/api/mb`:
 `done`, `total`, `max_requests_in_1s` must be 1). Mention that the full MusicBrainz harvest takes days and that
 the interface improves as it fills.
 
