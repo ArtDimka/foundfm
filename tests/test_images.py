@@ -77,6 +77,25 @@ class TestImages(Base):
         self.assertFalse(server._miss_is_final("album", self.alid, miss))
         self.assertTrue(server._miss_is_final("artist", self.arid, miss))
 
+    def test_grey_placeholder_pictures_are_recognised_and_moved_aside(self):
+        fake = b"not really a silhouette"
+        saved = server.PLACEHOLDERS
+        import hashlib
+        server.PLACEHOLDERS = {hashlib.md5(fake).hexdigest()}
+        try:
+            self.assertTrue(server.is_placeholder(fake))
+            self.assertFalse(server.is_placeholder(b"a real picture"))
+            self.put(f"artist-{self.arid}.jpg", fake)
+            self.put(f"album-{self.alid}.jpg", b"a real picture")
+            self.assertEqual(server.purge_placeholders(), 1)
+            self.assertFalse((server.IMG_DIR / f"artist-{self.arid}.jpg").exists())
+            self.assertTrue((server.IMG_DIR / ".placeholders" / f"artist-{self.arid}.jpg").exists())   # moved, never deleted
+            self.assertEqual(server._img_status("artist", self.arid), "none")
+            self.assertEqual(server._img_status("album", self.alid), "ok")
+            self.assertEqual(server.image_for("artist", self.arid), ("miss", None, True))
+        finally:
+            server.PLACEHOLDERS = saved
+
 
 if __name__ == "__main__":
     unittest.main()

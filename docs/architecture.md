@@ -85,6 +85,9 @@ that is not a miss. `X-Img-Final: 0` marks a borrowed fallback or no image for a
 artist and album images keep `max-age=86400`, bust by `?v=` after a refresh. In edit mode a track's **Cover** label
 is its top album's (or artist's) image and its queue state, so the page waits for the cover like for any refresh.
 
+`PLACEHOLDERS` holds the md5 of Deezer's grey "no picture" silhouettes: `_fetch_image` treats such a download as nothing
+found, and `purge_placeholders` (at start-up) moves already cached ones to `data/img/.placeholders/` with a `.miss`.
+
 A `.miss` marker (`deezer` and, for albums, `caa:<n>`) records which sources were tried and how many Cover Art
 Archive ids existed; `_miss_is_final` lets an album retry when there are more ids now, so a MusicBrainz id found
 later gets its cover without a manual refresh. Markers written before the count existed read as `caa:0`.
@@ -238,6 +241,10 @@ The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz trackli
 titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
+
+Layout: below 960 px (1150 px in edit mode) the header's nav takes its own row and scrolls sideways without a bar; list
+rows hide their extra columns (and the column heads) below 980 px, clean-up rows become two-line cards, history rows
+stack the date under the label. The yearly chart fills years without scrobbles (`yearAxis`) and caps bar width.
 
 In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
 albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,

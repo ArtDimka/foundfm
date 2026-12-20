@@ -241,6 +241,9 @@ Artist pictures come from Deezer. Album covers come from the Cover Art Archive b
 known, otherwise from Deezer. Images are fetched lazily, cached in `data/img/`, and anything not found shows a
 coloured placeholder. Custom images you set in edit mode win over both.
 
+Deezer answers for an artist it has no picture of with a grey silhouette; FoundFM recognises it and shows the
+coloured initials instead (silhouettes cached earlier are moved to `data/img/.placeholders/`).
+
 A track shows the cover of the album it was scrobbled on most, and its artist's picture when that album has none.
 The track switches to the album's cover as soon as one exists, even if it is found later (the track page waits for
 it like for any other refresh, and a borrowed picture is never remembered for good). A *not found* is remembered in

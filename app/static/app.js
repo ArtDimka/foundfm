@@ -138,7 +138,9 @@ function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles'
   let bars = '', xs = '';
   items.forEach((it, i) => {
     const x = L + i * bw, bh = (it.c / top) * ph, tip = `<b>${fmt(it.c)}</b> ${noun} · ${keyLabel(it.k, unit)}`;
-    if (it.c > 0) bars += `<rect class="b" x="${x + gap / 2}" y="${T + ph - bh}" width="${Math.max(bw - gap, 1)}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
+    // a chart with a handful of slots must not turn into one wall of colour: bars are at most 56 units wide, centred in their slot
+    const bwid = Math.max(Math.min(bw - gap, 56), 1);
+    if (it.c > 0) bars += `<rect class="b" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
     bars += `<rect class="hit" ${link ? `data-go="${esc(link(it))}" style="cursor:pointer"` : ''} data-tip="${esc(tip)}" x="${x}" y="${T}" width="${bw}" height="${ph}"/>`;
     if (i % every === 0) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(axisLabel(it.k, unit))}</text>`;
   });
@@ -230,7 +232,7 @@ function histList(items, { head = true } = {}) {
 const sec = (title, body, more) => `<section class="sec"><div class="sec-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>${body}</section>`;
 const tile = (v, l, title = '') => `<div class="tile"${title ? ` title="${esc(title)}"` : ''}><b class="num">${v}</b><span>${l}</span></div>`;
 function dur(L) {   // L = {est_seconds, coverage}
-  if (!L || !L.est_seconds) return ['…', 'Track lengths are still being fetched from MusicBrainz'];
+  if (!L || !L.est_seconds) return ['—', 'No track length is known yet (MusicBrainz lookups are still running, or it has none for these tracks)'];
   const h = L.est_seconds / 3600;
   const v = h >= 100 ? fmt(Math.round(h)) + ' h' : h >= 1 ? h.toFixed(1) + ' h' : Math.round(L.est_seconds / 60) + ' min';
   const pct = Math.round(L.coverage * 100);
@@ -252,7 +254,7 @@ function aboutBlock(kind, m) {
       + MBF('Country', m.country) + MBF('Label', (m.labels || []).map(l => l.name + (l.catno ? ` (${l.catno})` : '')).join(', ')) + MBF('Format', (m.formats || []).join(', '))
       + MBF('Tracks', m.track_count) + MBF('Barcode', m.barcode) + MBF('Status', m.status);
   } else {
-    kv = MBF('Length', mmss(m.length_ms)) + MBF('First released', m.first_release) + MBF('Appears on', m.release_count ? `${m.release_count} releases` : '')
+    kv = MBF('Length', mmss(m.length_ms)) + MBF('First released', m.first_release) + MBF('Appears on', m.release_count ? `${m.release_count} release${m.release_count === 1 ? '' : 's'}` : '')
       + MBF('ISRC', (m.isrcs || []).join(', ')) + MBF('Work', (m.works || []).join(', ')) + MBF('Note', m.disambiguation)
       + MBF('Credits', (m.credits || []).map(c => `${c.name} (${c.role})`).join(', '));
   }
@@ -359,6 +361,13 @@ async function refreshScrobbles(token, extra) {
 }
 
 let heatYear = null;
+// every year between the first and the last, so a year without scrobbles is an empty slot and not a missing one
+function yearAxis(items) {
+  const by = new Map(items.map(y => [y.year, y.scrobbles]));
+  const out = [];
+  for (let y = items[0]?.year; y <= items[items.length - 1]?.year; y++) out.push({ k: String(y), c: by.get(y) || 0 });
+  return out;
+}
 async function pStats(token) {
   const r = periodRange(), pr = { from: r.from, to: r.to };
   heatYear = heatYear || YEARS[YEARS.length - 1].year;
@@ -371,7 +380,7 @@ async function pStats(token) {
     <div class="hero"><div><h1>Stats</h1><p>Listening patterns · times in ${TZ}</p></div></div>
     <div class="tiles">${tile(fmt(S.total), 'Scrobbles all time')}${timeTile(S.listened)}${tile(fmt(S.active_days), 'Days with scrobbles')}
       ${tile(S.longest_streak + ' days', 'Longest daily streak')}${tile(fmt(S.best_day.count), `Best day · ${fdate(Date.parse(S.best_day.date) / 1000 + 12 * 3600)}`)}</div>
-    ${sec('Scrobbles per year', `<div class="chart">${barChart(yrs.items.map(y => ({ k: String(y.year), c: y.scrobbles })), { unit: 'year', link: it => '#/stats?year=' + it.k })}</div>`)}
+    ${sec('Scrobbles per year', `<div class="chart">${barChart(yearAxis(yrs.items), { unit: 'year', link: it => '#/stats?year=' + it.k })}</div>`)}
     ${sec(`Calendar ${heatYear}`, `<div class="seg" style="margin-bottom:14px" id="hy">${YEARS.map(y => `<button data-y="${y.year}" class="${y.year === heatYear ? 'on' : ''}">${y.year}</button>`).join('')}</div><div class="chart">${heatmap(heatYear, heat.days)}</div>`)}
     <div class="sec"><div class="sec-h"><h2>Rhythm</h2>${periodBar()}</div>
       <div class="cols"><div><div class="chart-h"><span>By hour of day</span></div><div class="chart">${smallBars(dist.hours, hrs)}</div></div>
@@ -432,7 +441,8 @@ function albumTracks() {
   if (!tl.length) list = extra.map((p, i) => ({ ...p, n: i + 1 }));
   const played = list.filter(t => t.c).length;
   if (albSort === 'plays') list = [...list.filter(t => t.c).sort((a, b) => b.c - a.c || a.n - b.n), ...list.filter(t => !t.c)];
-  const row = t => { const pk = t.id && window.FFM_ADMIN ? FFM_ADMIN.pick({ id: t.id, name: t.name, artist: e.artist }) : ''; return `<div class="atr${t.c ? '' : ' off'}${pk ? ' pk' : ''}">${pk}<span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
+  const adm = !!window.FFM_ADMIN?.on();
+  const row = t => { const pk = !adm ? '' : t.id ? FFM_ADMIN.pick({ id: t.id, name: t.name, artist: e.artist }) : '<span></span>'; return `<div class="atr${t.c ? '' : ' off'}${pk ? ' pk' : ''}">${pk}<span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
     <span class="len">${mmss(t.len)}</span><span class="pl">${t.c ? fmt(t.c) : ''}</span></div>`; };
   const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
@@ -475,6 +485,8 @@ async function route() {
   const page = seg[0] || 'overview';
   document.title = 'FoundFM';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.nav === (['artist', 'album', 'track'].includes(page) ? SING_INV[page] : page)));
+  const navOn = $('#nav a.on'), nav = $('#nav');
+  if (navOn && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = navOn.offsetLeft - (nav.clientWidth - navOn.offsetWidth) / 2;
   tip.hidden = true;
   try {
     let html;

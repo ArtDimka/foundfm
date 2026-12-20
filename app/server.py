@@ -1,4 +1,5 @@
 """FoundFM: local read-only web service over the scrobble library (stdlib only)."""
+import hashlib
 import json
 import mimetypes
 import re
@@ -402,6 +403,28 @@ def _download(url):
         raise
 
 
+# Deezer answers for an artist it has no picture of with a grey silhouette instead of an error
+PLACEHOLDERS = {"786c9a9535eee5d3571cc8170e220d13", "c9d19c4bba2c1605876c762729974916"}
+
+
+def is_placeholder(body):
+    return hashlib.md5(body).hexdigest() in PLACEHOLDERS
+
+
+def purge_placeholders():
+    """Cached placeholder silhouettes (fetched before they were recognised) move to data/img/.placeholders/ and count as
+    'no picture', so the coloured initials show and a track falls back to its album. -> how many moved."""
+    moved = 0
+    for p in IMG_DIR.glob("*.jpg"):
+        if p.stat().st_size > 20000 or not is_placeholder(p.read_bytes()):
+            continue
+        (IMG_DIR / ".placeholders").mkdir(exist_ok=True)
+        p.replace(IMG_DIR / ".placeholders" / p.name)
+        p.with_suffix(".miss").write_bytes(b"deezer")
+        moved += 1
+    return moved
+
+
 def _fetch_image(kind, eid, force=False):
     """Worker: albums try Cover Art Archive (exact MusicBrainz ids) first, then Deezer. Caches the image,
     or a .miss marker that records which sources were tried (so a later MBID can trigger a retry).
@@ -441,12 +464,15 @@ def _fetch_image(kind, eid, force=False):
                 if url:
                     break
     c.close()
+    body = None
     if url:
         req = urllib.request.Request(url, headers=UA)
         with urllib.request.urlopen(req, timeout=15) as r:
-            path.write_bytes(r.read())
+            body = r.read()
+    if body and not is_placeholder(body):
+        path.write_bytes(body)
         miss.unlink(missing_ok=True)
-    elif not path.exists():
+    elif not path.exists():   # nothing found, or only the service's grey "no picture" silhouette
         miss.write_bytes(",".join(tried).encode())
 
 
@@ -802,6 +828,8 @@ def main():
             raise SystemExit(f"No Last.fm export found. Put recenttracks-<name>.csv in {dbmod.ROOT} (see README).")
         print("building library...", dbmod.build(ops=edits.active()), flush=True)
     dbmod.ensure_schema()
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    purge_placeholders()
     mb.init_db()
     edits.token()
     if os.environ.get("FOUNDFM_NO_MB"):  # a test instance must never add a second MusicBrainz caller

@@ -91,13 +91,14 @@ function modal(title, body, buttons) {
   setTimeout(() => $('input:not([type=radio]):not([type=file]), select', bg)?.focus(), 30);
   return { close, el: bg };
 }
-function picker(host, { kind, artistId, placeholder, onPick }) {
+function picker(host, { kind, artistId, placeholder, onPick, exclude = null }) {
   host.innerHTML = `<input type="search" class="pk-in" placeholder="${esc(placeholder)}" autocomplete="off"><div class="pk-list"></div>`;
   const input = $('.pk-in', host), list = $('.pk-list', host);
   const load = async () => {
     const q = input.value.trim();
     if (kind === 'artist' && q.length < 2) { list.innerHTML = ''; return; }
     const d = await F.api('/api/admin/pick', { kind, artist_id: artistId, q });
+    d.items = d.items.filter(it => it.id !== exclude);
     list.innerHTML = d.items.length ? d.items.map(it => `<button type="button" data-id="${it.id}" data-name="${esc(it.name)}"><b>${esc(it.name)}</b><span>${fmt(it.n)}</span></button>`).join('') : '<div class="muted" style="padding:8px">Nothing found</div>';
   };
   input.addEventListener('input', debounce(load, 200));
@@ -135,9 +136,11 @@ function mergeDialog(kind, id, name, artistId) {
       await runOps([{ type: 'merge', kind, from: id, into: target.id }], 'Merged', `#/${kind}/${target.id}`);
     } },
   ]);
-  picker($('#pk', m.el), { kind, artistId, placeholder: hint, onPick: t => {
-    if (t.id === id) { target = null; $('#mtxt', m.el).textContent = "That's the same item."; return; }
+  const go = $('.mact .pri', m.el);
+  go.disabled = true;
+  picker($('#pk', m.el), { kind, artistId, placeholder: hint, exclude: id, onPick: t => {
     target = t;
+    go.disabled = false;
     $('#mtxt', m.el).innerHTML = `“${esc(name)}” → <b>${esc(t.name)}</b>`;
   } });
 }
@@ -160,7 +163,11 @@ function setAlbumDialog(trackIds, artistId, artistName, text, fromAlbumId = null
       await runOps([{ type: 'set_album', tracks: trackIds, album_id: name ? null : chosen.id, album_name: name || null, scope, from_album_id: fromAlbumId }], 'Album set');
     } },
   ]);
-  picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; $('#newal', m.el).value = ''; } });
+  const go = $('.mact .pri', m.el), newal = $('#newal', m.el);
+  const sync = () => { go.disabled = !chosen && !newal.value.trim(); };
+  go.disabled = true;
+  newal.addEventListener('input', () => { if (newal.value.trim()) { chosen = null; m.el.querySelectorAll('.pk-list button.sel').forEach(b => b.classList.remove('sel')); } sync(); });
+  picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; newal.value = ''; sync(); } });
 }
 function relinkDialog(kind, id, name, artist) {
   const page = { track: 'recording', album: 'release', artist: 'artist' }[kind];
@@ -337,7 +344,7 @@ const PS = 50;
 
 function tabs(cur) {
   const t = [['noalbum', 'Tracks without album'], ['comp', 'On compilations'], ['dups', 'Possible duplicates'], ['mb', 'No MusicBrainz match']];
-  return `<div class="seg" style="margin:14px 0 22px">${t.map(([k, l]) => `<a class="segb ${cur === k ? 'on' : ''}" href="#/cleanup?tab=${k}">${l}</a>`).join('')}</div>`;
+  return `<div class="seg tabs" style="margin:14px 0 22px">${t.map(([k, l]) => `<a class="segb ${cur === k ? 'on' : ''}" href="#/cleanup?tab=${k}">${l}</a>`).join('')}</div>`;
 }
 const pager = (base, page, total) => {
   const pages = Math.max(1, Math.ceil(total / PS));
@@ -444,7 +451,7 @@ async function history() {
   const d = await F.api('/api/admin/history');
   const when = ts => new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
   return `<div class="page-h"><h1>Edit history</h1><p class="muted" style="margin:6px 0 18px">Newest first. Undo takes a change out of the library; Redo puts it back. Nothing here touches your CSV.</p></div>
-    ${d.items.length ? d.items.map(o => `<div class="hist-row ${o.undone ? 'undone' : ''}"><span class="muted num">${when(o.ts)}</span><span class="lb">${esc(o.label)}${o.status && o.status !== 'applied' ? ` <i class="warnt">${esc(o.status)}</i>` : ''}</span>
+    ${d.items.length ? d.items.map(o => `<div class="hist-row ${o.undone ? 'undone' : ''}"><span class="muted num dt">${when(o.ts)}</span><span class="lb">${esc(o.label)}${o.status && o.status !== 'applied' ? ` <i class="warnt">${esc(o.status)}</i>` : ''}</span>
       <button data-ad="${o.undone ? 'redo' : 'undo'}" data-op="${o.id}">${o.undone ? 'Redo' : 'Undo'}</button></div>`).join('') : '<div class="muted">No edits yet.</div>'}`;
 }
 
