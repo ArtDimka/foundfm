@@ -360,7 +360,7 @@ function srcStatus(d) {
 }
 function srcPills(d, kind, id) {
   const ch = d.sources.filter(s => s.chain), rest = d.sources.filter(s => !s.chain);
-  const chain = ch.length ? `<span class="src-ch">${ch.map(srcPill).join('<i class="src-ar" aria-hidden="true">›</i>')}</span>` : '';
+  const chain = ch.length ? `<span class="src-ch">${ch.map(srcPill).join('<i class="src-ar" aria-hidden="true"></i>')}</span>` : '';
   return `${chain}${rest.map(srcPill).join('')}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Look this ${kind} up again: MusicBrainz first, Discogs and Deezer where MusicBrainz has nothing (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>${srcStatus(d)}`;
 }
 async function loadSources(el, wasBusy = false) {
