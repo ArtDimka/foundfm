@@ -20,6 +20,7 @@ import admin  # noqa: E402
 import edits  # noqa: E402
 import spotify  # noqa: E402
 import ext  # noqa: E402
+import playlists  # noqa: E402
 
 ROOT = dbmod.ROOT
 STATIC = Path(__file__).resolve().parent / "static"
@@ -695,6 +696,10 @@ class Handler(BaseHTTPRequestHandler):
                 res = admin.history()
             elif p == "/api/admin/spotify":
                 res = spotify.status()
+            elif p == "/api/admin/playlists":
+                res = playlists.overview()
+            elif p == "/api/admin/playlists/preview":
+                res = {"preview": playlists.preview(flat.get("name", "")), "job": playlists.job()}
             elif p == "/api/admin/spotify/callback":  # the browser comes back from Spotify's login page
                 spotify.callback(flat)  # records its own error; the Spotify page shows it
                 self.send_response(302)
@@ -704,7 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             else:
                 res = ({"error": "not found"}, 404)
-        except admin.Bad as e:
+        except (admin.Bad, playlists.Bad) as e:
             res = ({"error": str(e)}, 400)
         finally:
             c.close()
@@ -778,10 +783,18 @@ class Handler(BaseHTTPRequestHandler):
                 res = spotify.import_records(body)
                 stats = edits.rebuild()
                 return self.send_json({"ok": True, **res, "in_library": stats["spotify"], "seconds": stats["seconds"]})
+            if p == "/api/admin/playlists/put":
+                return self.send_json(playlists.put_builder(body.get("name"), body.get("title"), body.get("rules") or {}))
+            if p == "/api/admin/playlists/delete":
+                return self.send_json({"ok": playlists.delete_builder(body.get("name", ""))})
+            if p == "/api/admin/playlists/build":
+                return self.send_json(playlists.start_build(body.get("name", "")))
+            if p == "/api/admin/playlists/save":
+                return self.send_json(playlists.save(body.get("name", "")))
             return self.send_json({"error": "not found"}, 404)
         except spotify.RateLimited as e:
             self.send_json({"error": str(e)}, 429)
-        except (admin.Bad, spotify.SpotifyError) as e:
+        except (admin.Bad, playlists.Bad, spotify.SpotifyError) as e:
             self.send_json({"error": str(e)}, 400)
         except (BrokenPipeError, ConnectionResetError):
             pass
