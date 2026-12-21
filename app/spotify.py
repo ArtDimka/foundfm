@@ -77,6 +77,10 @@ class RateLimited(SpotifyError):
         self.retry_after = retry_after
 
 
+class NetworkError(SpotifyError):
+    """Spotify could not be reached (no network, timeout, connection reset)."""
+
+
 def off():
     """FOUNDFM_NO_SPOTIFY=1: never talk to Spotify (throwaway and test instances). Importing files still works."""
     return bool(os.environ.get("FOUNDFM_NO_SPOTIFY"))
@@ -301,13 +305,20 @@ def api_call(method, path, params=None, body=None):
         if gap > 0:
             _sleep(gap)
         _call_last[0] = time.monotonic()
-        h = {"Authorization": f"Bearer {_access_token()}", "Accept": "application/json"}
-        if data is not None:
-            h["Content-Type"] = "application/json"
-        s, hd, raw = _http(method, url, data, h)
-        if s == 401 and not refreshed:
-            refresh()
-            refreshed = True
+        try:
+            h = {"Authorization": f"Bearer {_access_token()}", "Accept": "application/json"}
+            if data is not None:
+                h["Content-Type"] = "application/json"
+            s, hd, raw = _http(method, url, data, h)
+            if s == 401 and not refreshed:
+                refresh()
+                refreshed = True
+                continue
+        except OSError as e:   # no network / timeout; a POST is never repeated (it may have arrived)
+            if method != "GET" or attempt == 3:
+                raise NetworkError(f"Spotify API {method} {name}: no connection ({type(e).__name__})") from None
+            _sleep(delay)
+            delay *= 2
             continue
         if s == 429:
             ra = _retry_after(hd)

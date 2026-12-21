@@ -53,6 +53,7 @@ LB_ALGO = "session_based_days_7500_session_300_contribution_5_threshold_10_limit
 GAP = {"api.deezer.com": 0.5, "api.listenbrainz.org": 1.0, "labs.api.listenbrainz.org": 1.0}
 CACHE_DAYS = 30
 MAX_REQUESTS = 1000    # per build, all discovery hosts together: a build stops asking (and says so) after this
+NET_FAILS = 3          # this many failures in a row and a host (or Spotify search) is left out for the rest of a build
 DAY = 86400
 
 NOISE_GENRES = ["podcast", "comedy", "spoken word", "audiobook", "stand-up comedy", "asmr", "white noise", "sleep",
@@ -99,6 +100,10 @@ class Bad(ValueError):
 
 class SourceError(RuntimeError):
     """A discovery source keeps failing; the build goes on without it."""
+
+
+class SourceDown(SourceError):
+    """The host failed NET_FAILS URLs in a row: not asked again in this build."""
 
 
 # ---------------------------------------------------------------- storage
@@ -342,7 +347,7 @@ def score(q_artist, q_track, it):
 
 def find_track(c, q_artist, q_track):
     """Search Spotify -> {uri, name, artists, why} or None. Answers (also "not there") are cached 30 days; a failed
-    search is not cached. Raises spotify.RateLimited: the caller stops asking."""
+    search is not cached. Raises spotify.RateLimited and spotify.NetworkError: the caller decides when to stop."""
     key = artist_key(q_artist) + "\x1f" + track_key(q_track)
     row = c.execute("SELECT uri, name, artists, why, fetched_at FROM sp_match WHERE q = ?", (key,)).fetchone()
     if row and time.time() - row[4] < CACHE_DAYS * DAY:
@@ -357,7 +362,7 @@ def find_track(c, q_artist, q_track):
         try:
             items = ((spotify.api_call("GET", "/search", {"q": q, "type": "track", "limit": 10}).get("tracks") or {})
                      .get("items") or [])
-        except spotify.RateLimited:
+        except (spotify.RateLimited, spotify.NetworkError):
             raise
         except spotify.SpotifyError:
             failed, items = True, []
@@ -458,6 +463,7 @@ class Net:
 
     def __init__(self, c):
         self.c, self.requests, self.by_host, self.errors = c, 0, collections.Counter(), 0
+        self.fails, self.down = collections.Counter(), set()   # a host failing NET_FAILS URLs in a row is left out
 
     def get(self, url, days=CACHE_DAYS, key=None):
         key = key or url
@@ -472,8 +478,23 @@ class Net:
 
     def _fetch(self, url):
         host = urllib.parse.urlparse(url).netloc
-        delay = 2.0
-        for attempt in range(5):
+        if host in self.down:
+            raise SourceDown(f"{host}: left out of this build, it kept failing")
+        try:
+            body = self._try(url, host)
+        except SourceError:
+            if self.requests < MAX_REQUESTS:
+                self.fails[host] += 1
+                if self.fails[host] >= NET_FAILS:
+                    self.down.add(host)
+            raise
+        self.fails[host] = 0
+        return body
+
+    def _try(self, url, host):
+        delay, tries = 2.0, 5
+        for attempt in range(tries):
+            last = attempt == tries - 1
             if self.requests >= MAX_REQUESTS:
                 raise SourceError(f"request budget of this build used up ({MAX_REQUESTS})")
             with _net_lock:
@@ -486,12 +507,14 @@ class Net:
             try:
                 s, h, raw = _http(url)
             except OSError as e:   # network down: retry a little, then give up on this source
-                if attempt == 2:
+                if attempt >= 2:
                     raise SourceError(f"{host}: {type(e).__name__}") from None
                 _sleep(delay)
                 delay *= 2
                 continue
             if s == 429 or s >= 500:
+                if last:
+                    break
                 try:
                     ra = float(h.get("Retry-After") or h.get("X-RateLimit-Reset-In") or 0)
                 except (TypeError, ValueError):
@@ -510,6 +533,8 @@ class Net:
             if isinstance(body, dict) and isinstance(body.get("error"), dict):   # Deezer answers errors with a 200
                 code = body["error"].get("code")
                 if code in (4, 700):        # quota exceeded, service busy
+                    if last:
+                        break
                     _sleep(delay)
                     delay = min(delay * 2, 60)
                     continue
@@ -631,8 +656,8 @@ class Caps:
 
 def _matcher(c, out, can_search):
     """-> match(artist, track) giving a Spotify hit or None; stops searching (cache and history still used) after a
-    rate limit, and notes it in `out["notes"]`."""
-    played, state = _played_uris(), {"limited": False}
+    rate limit or NET_FAILS searches in a row that could not reach Spotify, and notes it in `out["notes"]`."""
+    played, state = _played_uris(), {"limited": False, "net": 0}
 
     def match(artist, track):
         u = played.get((artist_key(artist), track_key(track)))
@@ -641,11 +666,19 @@ def _matcher(c, out, can_search):
         if not can_search or state["limited"]:
             return None
         try:
-            return find_track(c, artist, track)
+            hit = find_track(c, artist, track)
         except spotify.RateLimited as e:
             state["limited"] = True
             out["notes"].append(f"Spotify search paused: {e}")
             return None
+        except spotify.NetworkError as e:
+            state["net"] += 1
+            if state["net"] >= NET_FAILS:
+                state["limited"] = True
+                out["notes"].append(f"Spotify search stopped, Spotify cannot be reached: {e}")
+            return None
+        state["net"] = 0
+        return hit
     return match
 
 
@@ -876,7 +909,7 @@ def build_discover(c, lib, r, rng, match, out, name):
                 tags = _clean_tags(net.deezer_genres(tops[0]["album_id"]))
         except SourceError as e:
             net.errors += 1
-            out["notes"].append(f"{cd['name']}: {e}")
+            out["notes"].append(str(e) if isinstance(e, SourceDown) else f"{cd['name']}: {e}")
             continue
         if not tops or not _wants_genre(tags, r):
             continue
