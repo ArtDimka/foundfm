@@ -207,6 +207,19 @@ def _fill(dst, src):
         dst[1] = src[1]
 
 
+def _fill_album(rows):
+    """Scrobbles of a merged track without an album get the track's most scrobbled album."""
+    counts = {}
+    for r in rows:
+        if r[2] is not None:
+            counts[r[2]] = counts.get(r[2], 0) + 1
+    if counts:
+        top = max(sorted(counts), key=counts.get)
+        for r in rows:
+            if r[2] is None:
+                r[2] = top
+
+
 def _merge_artist(lib, idx, p):
     f, i = p["from"], p["into"]
     if f == i or f not in lib.artists or i not in lib.artists:
@@ -221,6 +234,8 @@ def _merge_artist(lib, idx, p):
         for r in moved:
             r[1] = i
         idx.setdefault((i, tk), []).extend(moved)
+        if dst is not None:
+            _fill_album(idx[(i, tk)])
     for (ak, alk) in [k for k in lib.albums if k[0] == f]:
         src, dst = lib.albums.pop((ak, alk)), lib.albums.get((i, alk))
         if dst is None:
@@ -252,6 +267,7 @@ def _merge_track(lib, idx, p):
     for r in moved:
         r[3] = i
     idx.setdefault((a, i), []).extend(moved)
+    _fill_album(idx[(a, i)])
     _fill(lib.tracks[(a, i)], lib.tracks[(a, f)])
     del lib.tracks[(a, f)]
     return None

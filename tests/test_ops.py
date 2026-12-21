@@ -78,6 +78,12 @@ class TestBuild(Base):
         r2 = self.build([self.op(2, "merge_album", a="skillet", **{"from": "awake", "into": "awake"})])
         self.assertTrue(r2["op_status"][2].startswith("skipped"))
 
+    def test_merged_track_fills_missing_album(self):
+        for n, (f, i) in enumerate([("monster", "hero"), ("hero", "monster")], 1):
+            self.build([self.op(n, "merge_track", a="skillet", **{"from": f, "into": i})])
+            self.assertEqual(self.q("SELECT COUNT(*) FROM scrobbles s JOIN albums a ON a.id = s.album_id "
+                                    "WHERE a.key = 'awake'")[0][0], 2)
+
     def test_set_album_scope_missing_only_fills_gaps(self):
         r = self.build([self.op(1, "set_album", scope="missing",
                                 items=[{"a": "linkin park", "t": "numb", "al": "meteora"}])])

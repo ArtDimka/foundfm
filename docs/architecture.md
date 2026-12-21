@@ -41,9 +41,9 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 
 | type | payload |
 | --- | --- |
-| `merge_artist` | `from`, `into` (artist keys); tracks and albums with the same key are merged too |
+| `merge_artist` | `from`, `into` (artist keys); tracks and albums with the same key are merged too; a merged track's scrobbles without an album get its most scrobbled album |
 | `merge_album` | `a`, `from`, `into` |
-| `merge_track` | `a`, `from`, `into` |
+| `merge_track` | `a`, `from`, `into`; scrobbles without an album get the merged track's most scrobbled album |
 | `rename` | `kind`, `a`, `k`, `name`: display name only, the key stays |
 | `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
 | `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track (with `null`, `until` = the newest play it had when the op was made: only plays up to then are dropped, later ones are new plays; ops made before `until` existed use their creation time) |

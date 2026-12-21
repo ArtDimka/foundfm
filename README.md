@@ -128,7 +128,8 @@ plays are new scrobbles and show up as usual. Undo brings the deleted ones back.
 
 Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s) or
 whole tracks,
-change or reset an artist / album image (upload, drag and drop, or a link).
+change or reset an artist / album image (upload, drag and drop, or a link). Merging tracks carries the album over:
+scrobbles without one get the merged track's most scrobbled album.
 
 Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of the CSV at every rebuild, so they
 survive a re-export: export again later, replace the CSV, rebuild, and your fixes apply to the new data.
