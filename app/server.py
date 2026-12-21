@@ -283,7 +283,9 @@ def entity_basics(c, kind, eid):
 def about(kind, eid):
     """The About block's data: MusicBrainz, or Discogs only when MusicBrainz has nothing (never mixed)."""
     m = mb.info(kind, eid)
-    return {"mb": m, "discogs": None if m else discogs.info(kind, eid), "discogs_on": not discogs.off()}
+    d = None if m else discogs.info(kind, eid)
+    discogs.fresh(kind, eid, d)   # older than the API terms allow: asked again, the page updates on the next visit
+    return {"mb": m, "discogs": d, "discogs_on": not discogs.off()}
 
 
 def api_artist(eid):

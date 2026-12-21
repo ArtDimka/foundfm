@@ -223,12 +223,16 @@ there is a single release without a master. An ambiguous result is stored as suc
 
 - `dg_raw(kind, local_id, dgtype, dgid, status, data, checked_at)`: `status` is `ok`, `none` or `ambiguous`; `data`
   is the trimmed JSON shown in About (CC0 fields only, no image URLs). A later search that finds nothing keeps an
-  earlier `ok` (only `checked_at` moves).
+  earlier `ok` match and fetches its page again.
 - `dg_pin(kind, local_id, dgtype, dgid)`: links pasted in edit mode (`POST /api/admin/discogs-link {kind, id, url}`,
   `parse_url`: artist, master or release page). A pinned entity is fetched by id, never searched; an empty url
   removes the pin.
 - `track_len(track_id, length_ms, album_id)`: lengths from a matched album's tracklist, joined to the album's
   scrobbled tracks by `mb.title_key`.
+
+API terms: shown data may be at most six hours behind Discogs and kept only as long as needed. `server.about` calls
+`discogs.fresh`, which queues an `ok` answer older than `FRESH` (6 h) when its page is opened, and each worker pass
+starts with `prune`, which drops answers (and lengths) for entities whose `mb_raw` turned `ok`, pins excepted.
 
 `db.connect()` attaches it as `dg` (an empty in-memory stand-in when the file does not exist). The read side never
 mixes sources: `server.about` returns Discogs only when `mb.info` is empty, `listened()` uses `dg.track_len` only

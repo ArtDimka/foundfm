@@ -466,7 +466,8 @@ function albumTracks() {
   const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
   const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
-  return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div></section>`;
+  const dgNote = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>` : '';
+  return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div>${dgNote}</section>`;
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('#albsort button');

@@ -387,14 +387,44 @@ class StoreAndShow(DiscogsBase):
         self.assertIsNotNone(server.about("album", al)["mb"])
         self.assertIsNone(server.about("album", al)["discogs"])
 
-    def test_nothing_found_later_keeps_the_old_match(self):
+    def test_nothing_found_later_keeps_the_old_match_refetched(self):
         self.build()
         ar = self.ids("artists")["Artist A"]
         self.mb_none("artist", ar)
         self.fake(self.routes())
         discogs.lookup(self.out(), "artist", ar)
-        self.fake({"/database/search?type=artist": {"results": []}})
+        f = self.fake({"/database/search?type=artist": {"results": []}, "/artists/11": {**ARTIST, "realname": "Anna B"}})
         discogs.lookup(self.out(), "artist", ar)
+        self.assertEqual(discogs.entry("artist", ar)["status"], "ok")
+        self.assertEqual(discogs.info("artist", ar)["realname"], "Anna B")   # the kept match is current again
+        self.assertEqual([urllib.parse.urlsplit(r.full_url).path for r in f.reqs], ["/database/search", "/artists/11"])
+
+    def test_older_than_six_hours_is_asked_again_when_shown(self):
+        self.build()
+        al = self.ids("albums")["Awake"]
+        self.mb_none("album", al)
+        self.fake(self.routes())
+        discogs.lookup(self.out(), "album", al)   # checked_at = fake now
+        server.about("album", al)
+        self.assertEqual(list(discogs._prio), [])
+        self.clock.time = lambda: 1_700_000_000 + discogs.FRESH + 1
+        server.about("album", al)
+        self.assertEqual(list(discogs._prio), [("album", al)])
+
+    def test_prune_drops_answers_musicbrainz_made_unnecessary(self):
+        self.build()
+        ar, al = self.ids("artists")["Artist A"], self.ids("albums")["Awake"]
+        self.mb_none("artist", ar)
+        self.mb_none("album", al)
+        self.fake(self.routes())
+        out = self.out()
+        discogs.lookup(out, "artist", ar)
+        discogs.lookup(out, "album", al)
+        self.assertEqual(discogs.prune(out), 0)
+        self.store_mb("album", al, {"title": "Awake", "id": "x"})   # MusicBrainz found the album meanwhile
+        self.assertEqual(discogs.prune(out), 1)
+        self.assertEqual(discogs.entry("album", al)["status"], "missing")
+        self.assertEqual(out.execute("SELECT COUNT(*) FROM track_len").fetchone()[0], 0)
         self.assertEqual(discogs.entry("artist", ar)["status"], "ok")
 
     def test_no_token_in_anything_returned(self):
