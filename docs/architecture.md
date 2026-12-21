@@ -285,8 +285,21 @@ prompt; the poller only needs the first scope and keeps working with an old toke
 
 `api_call(method, path, params, body)` is the door for the playlist builder (the poller keeps `api_get` and its own
 back-off): at least `CALL_GAP` (0.25 s) between calls, one refresh on 401, a 429 with `Retry-After` up to 10 s is
-waited out, a longer one (or the fourth in a row) raises `RateLimited` and blocks every call until Spotify's deadline;
-5xx is retried with growing waits for GET only, so a POST that may have created a playlist is never sent twice.
+waited out, a longer one (or the fourth in a row, or `reason: QUOTA_EXCEEDED`) raises `RateLimited` and blocks that
+endpoint family until Spotify's deadline; 5xx is retried with growing waits for GET only, so a POST that may have
+created a playlist is never sent twice.
+
+Spotify request guard (`app/spotify_guard.py`, file `data/spotify_guard.db`, shared by the server, CLI builds and
+restarts; stdlib SQLite). Spotify counts calls in a rolling 30 s window, and an app in Development Mode also has a
+daily quota per developer account, shared by every app of that account; going over it gives a 429 with a
+`Retry-After` of about a day (2026-12-21: search and playlists blocked ~20 h after ~1,500 requests in one day by two
+apps of one account). So every `api_call` first asks the guard: at most `PER_WINDOW` (20) calls in any `WINDOW`
+(30 s) for all processes together; at most `DAILY_TOTAL` (400) per 24 h, `/search` at most 200 (`DAILY_FAMILY`; over
+it: `BudgetExhausted`, nothing sent); and a stored block of the family (`search`, `me/playlists`, `playlists/items`,
+`me/tracks`, ...) refuses the call before it is sent. The poller (`api_get`) goes through the guard without a budget
+and only its own family (`me/player`) can block it, so scrobbling goes on while search or playlists are blocked.
+A second instance on a copy of `data/` has its own guard file: start it with `FOUNDFM_NO_SPOTIFY=1`.
+`spotify.guard_status()` shows usage and blocks.
 
 ## Playlists (`app/playlists.py`)
 
@@ -298,7 +311,8 @@ shipped rules back. Everything is in `data/playlists.db`:
   build, JSON), `owned(playlist_id, builder)` (every playlist FoundFM created), `shown(builder, artist_key, ts)`
   (artists saved, for "no repeat for N weeks"; a year is kept);
 - `http_cache(key, fetched_at, body)` (Deezer / ListenBrainz answers, 30 days; Deezer album genres 180 days),
-  `sp_match(q, uri, …)` (Spotify search results including "not found", 30 days), `sp_library` + `state` (artists of
+  `sp_match(q, uri, …)` (Spotify search results: a found track 365 days, "not found" 30 days; a cached answer is used
+  even while search is blocked or capped), `sp_library` + `state` (artists of
   the Spotify library, refreshed daily).
 
 **History builders** (`build_history`) read `foundfm.db`: per track the plays in the period, all plays and the last
@@ -329,9 +343,10 @@ off.
 
 Spotify calls (`spotify.api_call`) wait 0.25 s apart, refresh the token once on 401, wait a short `Retry-After` and
 stop on a long one (`RateLimited`). A GET is tried 4 times on 5xx or no connection; a POST never twice, since it may
-have arrived (`NetworkError` / `SpotifyError`, shown as is). The builder stops searching after a rate limit or after
-`NET_FAILS` searches in a row that could not reach Spotify: the preview is still built, its tracks listed as not
-found.
+have arrived (`NetworkError` / `SpotifyError`, shown as is). The builder stops searching after a rate limit, after
+the daily budget, after `MAX_SEARCHES` (150) search requests in one build (`SearchCapReached`, one note; the next
+build goes further, since answers are cached) or after `NET_FAILS` searches in a row that could not reach Spotify:
+the preview is still built, its tracks listed as not found. `stats.spotify_searches` counts the searches of a build.
 
 **Matching** (`find_track`): first the URIs Spotify already reported for played tracks (`spotify.db`), else
 `GET /search` with `artist:"…" track:"…"` (then the main artist of a "A feat. B" credit, then plain words). A hit needs
