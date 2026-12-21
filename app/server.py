@@ -73,12 +73,12 @@ def like(q):
 
 # ---------------------------------------------------------------- API
 def listened(c, w, a):
-    """Time listened, from MusicBrainz track lengths (Discogs' where MusicBrainz has none). Unknown lengths are
-    extrapolated from the known share."""
+    """Time listened, from MusicBrainz track lengths (Discogs' where MusicBrainz has none, only while the Discogs
+    fallback is on). Unknown lengths are extrapolated from the known share."""
     r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok' OR d.length_ms IS NOT NULL), 0) k, "
                   "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms ELSE d.length_ms END), 0) ms "
                   "FROM scrobbles s LEFT JOIN mb.track_len m ON m.track_id = s.track_id "
-                  f"LEFT JOIN dg.track_len d ON d.track_id = s.track_id{w}", a).fetchone()
+                  f"LEFT JOIN dg.track_len d ON d.track_id = s.track_id AND {int(not discogs.off())}{w}", a).fetchone()
     cov = (r["k"] / r["n"]) if r["n"] else 0
     known = r["ms"] / 1000
     return {"known_seconds": known, "coverage": cov, "est_seconds": (known / cov) if cov else None}
@@ -284,8 +284,8 @@ def about(kind, eid):
     """The About block's data: MusicBrainz, or Discogs only when MusicBrainz has nothing (never mixed)."""
     m = mb.info(kind, eid)
     d = None if m or discogs.off() else discogs.info(kind, eid)   # off: could not be kept current, so not shown
-    discogs.fresh(kind, eid, d)   # older than the API terms allow: asked again, the page updates on the next visit
-    return {"mb": m, "discogs": d, "discogs_on": not discogs.off()}
+    d, updating = discogs.fresh(kind, eid, d)   # older than the API terms allow: hidden and asked again
+    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating}
 
 
 def api_artist(eid):

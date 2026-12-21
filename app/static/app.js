@@ -261,8 +261,9 @@ function discogsAbout(kind, d) {
     <div class="links"><a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Discogs</a>${links}</div>
     <p class="muted dg-src">From Discogs: MusicBrainz has no match for this ${kind}. ${d.pinned ? 'Linked by you' : `Matched by name to a Discogs ${what}`}. Data provided by <a href="${esc(d.url)}" target="_blank" rel="noopener">Discogs</a>.</p></div>`);
 }
-function aboutBlock(kind, m, dg, dgOn) {
+function aboutBlock(kind, m, dg, dgOn, dgUpd) {
   if (!m && dg) return discogsAbout(kind, dg);
+  if (!m && dgUpd) return sec('About', '<div class="muted">Updating from Discogs… (its data is shown at most six hours old; this page refreshes when the new answer is in)</div>');
   if (!m) return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.${dgOn && kind !== 'track' ? ' Where MusicBrainz finds nothing, FoundFM also asks Discogs; its data shows here when it finds a clear match.' : ''}</div>`);
   let kv = '';
   if (kind === 'artist') {
@@ -413,6 +414,16 @@ async function pStats(token) {
       <td>${y.top_artist ? link('artist', y.top_artist.id, y.top_artist.name) + ` <span class="muted">· ${fmt(y.top_artist.count)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`)}`;
 }
 
+// Discogs data more than six hours old is not shown (API terms): it is asked again and the page reloads once it is in
+async function pollDiscogs(kind, id, token) {
+  for (let i = 0; i < 40; i++) {
+    await sleep(3000);
+    if (token !== tokenNow) return;
+    const r = await api(`/api/${kind}/${id}`).catch(() => null);
+    if (token !== tokenNow) return;
+    if (r && !r.discogs_updating) { route(); return; }
+  }
+}
 async function pEntity(kind, id, token) {
   const e = await api(`/api/${kind}/${id}`);
   const f = { [kind + '_id']: id };
@@ -438,9 +449,10 @@ async function pEntity(kind, id, token) {
   } else if (e.albums.length) {
     body += sec('Appears on', rows(e.albums.map((a, i) => ({ ...a, rank: i + 1, artist: e.artist, artist_id: e.artist_id })), 'albums', e.albums[0].c));
   }
+  if (e.discogs_updating) pollDiscogs(kind, id, token);
   return `<div class="ent">${art(kind, e.id, e.name, 'sq', 200)}<div class="meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : ''}</div></div>
     ${sec('Listening history', `<div class="chart">${barChart(tl.items, { unit: 'month' })}</div>`)}
-    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on)}
+    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating)}
     ${body}
     ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
 }

@@ -208,7 +208,7 @@ artists and albums whose `mb.mb_raw` row is `none` and that have no `dg_raw` row
 (`_jobs`); it looks for new MusicBrainz misses every 10 minutes and serves the refresh queue (`request`) first.
 `server.refresh` queues an entity only when `wanted`: MusicBrainz found nothing, or a Discogs link was pasted.
 
-Every call goes through `_get`: a unique User-Agent, the token only in the `Authorization: Discogs token=…` header,
+Every call goes through `_get`: a unique User-Agent, the token only in the `Authorization` header,
 at least 1.2 s between request starts, a 60 s pause when `X-Discogs-Ratelimit-Remaining` is 2 or less, 429 / 5xx
 wait `max(Retry-After, 60 s / 30 s)`, and 401 / 403 stop the worker for the rest of the run (`Refused`). `status()`
 reports `max_requests_in_60s`.
@@ -231,8 +231,13 @@ there is a single release without a master. An ambiguous result is stored as suc
   scrobbled tracks by `mb.title_key`.
 
 API terms: shown data may be at most six hours behind Discogs and kept only as long as needed. `server.about` calls
-`discogs.fresh`, which queues an `ok` answer older than `FRESH` (6 h) when its page is opened, and each worker pass
-starts with `prune`, which drops answers (and lengths) for entities whose `mb_raw` turned `ok`, pins excepted.
+`discogs.fresh`: an `ok` answer older than `FRESH` (6 h) is not returned (`discogs: null`, `discogs_updating: true`)
+and is queued ahead of the background jobs; the entity page polls every 3 s and reloads once the new answer is in.
+Each worker pass starts with `prune`, which drops answers (and lengths) for entities whose `mb_raw` turned `ok`, pins
+excepted. `server.listened` uses `dg.track_len` only while Discogs is on.
+
+Artist profiles are requested with `Accept: application/vnd.discogs.v2.plaintext+json`, which adds
+`profile_plaintext` (`profile` keeps Discogs markup such as `[a=Name]`); without it `unmark` strips the markup.
 
 `db.connect()` attaches it as `dg` (an empty in-memory stand-in when the file does not exist). The read side never
 mixes sources: `server.about` returns Discogs only when `mb.info` is empty, `listened()` uses `dg.track_len` only

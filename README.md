@@ -246,7 +246,7 @@ MusicBrainz finds an entry, its data is shown instead.
 What you get, in the *About* block with a "From Discogs" note: for an artist the profile text, real name, other
 names, members or groups and links; for an album the year, label and catalogue number, format, genres and styles,
 barcode and the tracklist. Track lengths from the tracklist count towards *Time listened* where MusicBrainz has no
-length.
+length (while the Discogs lookup is on; remove the token and they no longer count).
 
 Matching is careful. The artist name must be the same (case, spaces and punctuation aside), and for an album the
 title too. A Discogs *master* (all versions of an album) is preferred over one release. Several candidates count as
@@ -275,8 +275,8 @@ api.discogs.com, and never appears in logs or API answers. Without a token nothi
   [API Terms of Use](https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use), so FoundFM does
   not use them; covers and pictures still come from the Cover Art Archive and Deezer.
 - The terms allow showing Discogs data at most six hours behind Discogs and keeping it only as long as needed. So
-  an answer older than six hours is asked again when its page is opened (the page shows the new data on the next
-  visit), and answers for entries MusicBrainz has found since are dropped (a link you pasted stays).
+  an answer older than six hours is not shown: its page says "Updating from Discogs…", asks again ahead of the
+  background lookups and reloads once the new answer is in. Answers for entries MusicBrainz has found since are dropped (a link you pasted stays).
 - As the terms require, Discogs data is shown with "Data provided by Discogs" linking to the Discogs page.
   This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a
   trademark of Zink Media, LLC.

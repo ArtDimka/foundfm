@@ -40,7 +40,9 @@ import mb  # noqa: E402
 
 BASE = "https://api.discogs.com"
 UA = "FoundFM/0.4 +https://github.com/exaar/foundfm"
-ACCEPT = "application/vnd.discogs.v2.plaintext+json"   # artist profiles as plain text, without Discogs markup
+# plaintext: text fields such as an artist's profile also come as "<field>_plaintext" without Discogs markup
+# ("profile" itself keeps the [a=…] / [url=…] tags)
+ACCEPT = "application/vnd.discogs.v2.plaintext+json"
 TOKEN = config.CFG["discogs_token"]
 GAP = 1.2            # seconds between request starts: at most 50 a minute (the limit is 60)
 LOW = 2              # X-Discogs-Ratelimit-Remaining at or below this: wait for the window to clear
@@ -235,14 +237,29 @@ def _credit(artists):
     return s.strip(" ,")
 
 
+_TAG_URL = re.compile(r"\[url=[^\]]*\](.*?)\[/url\]", re.I | re.S)
+_TAG_REF = re.compile(r"\[([alrmg])=([^\]]*)\]", re.I)     # [a=Name], [l=Label], [r=123], [m=123]
+_TAG_ID = re.compile(r"\[[alrm]\d+\]", re.I)                # [a123]: an id only, nothing to show
+_TAG_FMT = re.compile(r"\[/?(?:b|i|u|url)\]", re.I)
+
+
+def unmark(s):
+    """Discogs markup -> plain text: links and references keep their name, bare ids and formatting go."""
+    s = _TAG_URL.sub(r"\1", s or "")
+    s = _TAG_REF.sub(lambda m: "" if m.group(2).strip().isdigit() else _NUM.sub("", m.group(2).strip()), s)
+    s = _TAG_FMT.sub("", _TAG_ID.sub("", s))
+    return re.sub(r"[ \t]{2,}", " ", s).strip()
+
+
 def _artist_data(a):
     seen, aliases = {name_key(a.get("name"))}, []
     for n in (a.get("namevariations") or []) + _names(a.get("aliases")):
         if n and name_key(n) not in seen:
             seen.add(name_key(n))
             aliases.append(n)
+    profile = a.get("profile_plaintext") or unmark(a.get("profile"))   # older answers have no _plaintext
     return {"name": _NUM.sub("", a.get("name") or ""), "realname": a.get("realname"),
-            "profile": (a.get("profile") or "").strip() or None, "aliases": aliases[:8],
+            "profile": unmark(profile) or None, "aliases": aliases[:8],
             "members": _names(a.get("members"))[:12], "groups": _names(a.get("groups"))[:8],
             "links": [u for u in a.get("urls") or [] if isinstance(u, str) and u.startswith("http")][:12]}
 
@@ -541,11 +558,12 @@ def info(kind, lid):
 
 
 def fresh(kind, lid, data):
-    """The API terms do not allow showing Discogs data more than six hours behind Discogs: an older answer is
-    asked again (ahead of the background jobs) when its page is opened. -> place in the queue, or None."""
+    """The API terms do not allow showing Discogs data more than six hours behind Discogs. An older answer is not
+    shown: it is asked again (ahead of the background jobs) and the page shows the new one once it is in.
+    -> (data to show or None, True while a new answer is on its way)."""
     if data and time.time() - (data.get("checked_at") or 0) > FRESH:
-        return request(kind, lid)
-    return None
+        return None, request(kind, lid) is not None
+    return data, False
 
 
 def prune(out):
