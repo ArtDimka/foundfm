@@ -166,7 +166,8 @@ class TestOAuth(Base):
         p = dict(urllib.parse.parse_qsl(url.query))
         self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", "https://accounts.spotify.com/authorize")
         self.assertEqual((p["response_type"], p["code_challenge_method"], p["scope"], p["client_id"]),
-                         ("code", "S256", "user-read-recently-played", "test-client"))
+                         ("code", "S256", spotify.SCOPE, "test-client"))
+        self.assertTrue(p["scope"].startswith("user-read-recently-played "))
         self.assertTrue(p["redirect_uri"].startswith("http://127.0.0.1:"))
         self.assertTrue(p["redirect_uri"].endswith("/api/admin/spotify/callback"))
         verifier = spotify._pending[p["state"]][0]
