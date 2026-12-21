@@ -236,6 +236,49 @@ the MusicBrainz tracklist) is a full suggestion and part of **Apply all**; it is
 already has when the names match apart from edition tags. A single Deezer or iTunes hit is shown as "one source
 only" and is applied only by its own **Apply** button. `FOUNDFM_NO_EXT=1` switches the worker off.
 
+## Discogs (optional)
+
+MusicBrainz sometimes has neither the artist nor the album. With a Discogs token, FoundFM asks Discogs about exactly
+those: artists and albums whose MusicBrainz lookup found nothing (most scrobbled first), plus any you press
+**Refresh data** on. MusicBrainz stays the main source; Discogs never replaces anything MusicBrainz found, and once
+MusicBrainz finds an entry, its data is shown instead.
+
+What you get, in the *About* block with a "From Discogs" note: for an artist the profile text, real name, other
+names, members or groups and links; for an album the year, label and catalogue number, format, genres and styles,
+barcode and the tracklist. Track lengths from the tracklist count towards *Time listened* where MusicBrainz has no
+length.
+
+Matching is careful. The artist name must be the same (case, spaces and punctuation aside), and for an album the
+title too. A Discogs *master* (all versions of an album) is preferred over one release. Several candidates count as
+no match, so nothing is guessed. *No MusicBrainz match* in Clean-up shows per entry whether Discogs found it
+(✓), found nothing (✗) or found several (?). For the last two, open the entry in edit mode and use **Link Discogs
+page…** with the right Discogs link (artist, master or release page); an empty link goes back to automatic matching.
+
+Set it up:
+
+1. Log in at discogs.com (a free account is enough) and open
+   [Settings → Developers](https://www.discogs.com/settings/developers).
+2. Press **Generate new token** and copy the token.
+3. Put it in `data/config.json` as `"discogs_token": "<token>"` (or the variable `FOUNDFM_DISCOGS_TOKEN`) and
+   restart FoundFM. It prints "Discogs: looking up artists and albums MusicBrainz has no match for." and
+   Clean-up → *No MusicBrainz match* shows a Discogs pill per entry as answers arrive.
+
+The token is a password: it stays in `data/` (git-ignored), is sent only in the `Authorization` header to
+api.discogs.com, and never appears in logs or API answers. Without a token nothing is sent to Discogs.
+
+- At most one request every 1.2 seconds (Discogs allows 60 a minute), one worker, a one-minute pause when Discogs'
+  `X-Discogs-Ratelimit-Remaining` runs low or it answers 429, and a stop when the token is refused.
+- Each artist / album is asked once; answers are kept in `data/discogs.db`, so a restart carries on where it left
+  off. An album takes three requests (search, master, its main release), an artist two.
+- Only data Discogs publishes under CC0 is kept (names, notes, dates, formats, labels, tracklists, identifiers,
+  links, genres and styles), trimmed to what the page shows. Discogs images are *restricted data* under the
+  [API Terms of Use](https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use), so FoundFM does
+  not use them; covers and pictures still come from the Cover Art Archive and Deezer.
+- As the terms require, Discogs data is shown with "Data provided by Discogs" linking to the Discogs page.
+  This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a
+  trademark of Zink Media, LLC.
+- `FOUNDFM_NO_DISCOGS=1` switches it off (test instances).
+
 ## Artwork
 
 Artist pictures come from Deezer. Album covers come from the Cover Art Archive by exact MusicBrainz id when one is
@@ -278,6 +321,7 @@ Optional. Put a `data/config.json`, or use environment variables (variables win)
 | `port` | `FOUNDFM_PORT` | `8790` |
 | `spotify_client_id` (see [Spotify scrobbling](#spotify-scrobbling)) | `FOUNDFM_SPOTIFY_CLIENT_ID` | none, Spotify off |
 | `spotify_poll_minutes` | `FOUNDFM_SPOTIFY_POLL_MINUTES` | `10` |
+| `discogs_token` (see [Discogs](#discogs-optional)) | `FOUNDFM_DISCOGS_TOKEN` | none, Discogs off |
 | data folder | `FOUNDFM_DATA` | `./data` |
 
 The offset is fixed, so places with daylight saving time will see statistics shift by an hour for part of the
@@ -304,6 +348,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 | `data/spotify.db` | Spotify plays; Spotify will not hand out old live plays again |
 | `data/ext.db` | Deezer / iTunes answers; rebuildable, but at one track every few seconds it takes hours |
 | `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
+| `data/discogs.db` | Discogs answers and the Discogs links you set; the links cannot be rebuilt |
 | `data/img/custom/` | images you set in edit mode |
 | `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |
 
@@ -335,6 +380,7 @@ app/edits.py        edit log, undo, rebuild
 app/admin.py        edit requests, clean-up queues, custom images
 app/mb.py           MusicBrainz harvester (1 request per second), recording re-check
 app/ext.py          Deezer / iTunes album lookups for tracks without an album
+app/discogs.py      Discogs fallback for artists / albums MusicBrainz has no match for (needs a token)
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/config.py       settings
 app/static/         the web app (index.html, app.js, admin.js, style.css)
@@ -350,7 +396,8 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
 (names, the MusicBrainz ids of links you paste, and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
 album names, and artist and track names of tracks without an album or after **Refresh data** on a track), and
-itunes.apple.com (artist and track names, in the same cases). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
+itunes.apple.com (artist and track names, in the same cases). With a Discogs token, also api.discogs.com (the names
+of artists and albums MusicBrainz has no match for, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you
 only browse already-cached pages. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.

@@ -12,6 +12,7 @@ data/edits.db (edit log) ──┘        ▲
 data/ids.db (stable ids) ───────────┘
 data/mb.db (MusicBrainz answers) ──► attached read-only as `mb`
 data/ext.db (Deezer / iTunes answers) ──► album suggestions in the clean-up queues
+data/discogs.db (Discogs fallback answers) ──► attached read-only as `dg`
 data/img/ (artwork cache, custom images)
 ```
 
@@ -97,7 +98,7 @@ later gets its cover without a manual refresh. Markers written before the count 
 Reads are checked against the `Host` header (DNS-rebinding guard). Writes also need the `X-Admin-Token` header; the
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
-`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`; `GET no-album`, `compilations`,
+`POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`; `GET no-album`, `compilations`,
 `duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
 
 `GET track-totals?ids=1,2,3` returns the scrobble count of every listed track (all time) for the bulk-delete
@@ -147,7 +148,8 @@ Clean-up queues:
   `foundfm.db` and `mb.db`, so these groups appear as lookups finish. Dismissed groups are remembered. The UI
   collects marked groups and sends all their `merge` ops in one `POST ops` (one rebuild, one undo); it refuses to mark
   two groups that share a member, since merging both at once would chain.
-- **mb-missing**: artists, albums or tracks whose MusicBrainz lookup returned nothing, by play count.
+- **mb-missing**: artists, albums or tracks whose MusicBrainz lookup returned nothing, by play count, with what the
+  Discogs fallback made of each (`discogs`: `ok`, `none`, `ambiguous` or null = not asked).
 
 ## MusicBrainz worker (`app/mb.py`)
 
@@ -199,6 +201,41 @@ iTunes Search (`entity=song`, `country=ru` for Cyrillic artists, Various Artists
 `album_key`; two votes (or MusicBrainz alone, as before) make a strong suggestion that **Apply all** may use.
 `FOUNDFM_NO_EXT=1` turns it off.
 
+## Discogs fallback (`app/discogs.py`)
+
+Off unless `discogs_token` is set, and then off again with `FOUNDFM_NO_DISCOGS=1`. One daemon thread over the
+artists and albums whose `mb.mb_raw` row is `none` and that have no `dg_raw` row yet, most scrobbles first
+(`_jobs`); it looks for new MusicBrainz misses every 10 minutes and serves the refresh queue (`request`) first.
+`server.refresh` queues an entity only when `wanted`: MusicBrainz found nothing, or a Discogs link was pasted.
+
+Every call goes through `_get`: a unique User-Agent, the token only in the `Authorization: Discogs token=…` header,
+at least 1.2 s between request starts, a 60 s pause when `X-Discogs-Ratelimit-Remaining` is 2 or less, 429 / 5xx
+wait `max(Retry-After, 60 s / 30 s)`, and 401 / 403 stop the worker for the rest of the run (`Refused`). `status()`
+reports `max_requests_in_60s`.
+
+Matching (`match_artist`, `match_album`) uses `name_key` (Discogs' "(2)" suffix and ANV star dropped, then
+`mb._norm`) and `mb.album_key`. An artist needs exactly one search hit with the same key. An album searches masters
+(`artist` + `release_title` without edition tags): one master whose "Artist - Title" has both keys equal wins; two
+or more are `ambiguous`. With no master, release hits count when they all belong to one master (that master) or when
+there is a single release without a master. An ambiguous result is stored as such and never resolved by guessing.
+
+`data/discogs.db` (schema `db.DG_SCHEMA`):
+
+- `dg_raw(kind, local_id, dgtype, dgid, status, data, checked_at)`: `status` is `ok`, `none` or `ambiguous`; `data`
+  is the trimmed JSON shown in About (CC0 fields only, no image URLs). A later search that finds nothing keeps an
+  earlier `ok` (only `checked_at` moves).
+- `dg_pin(kind, local_id, dgtype, dgid)`: links pasted in edit mode (`POST /api/admin/discogs-link {kind, id, url}`,
+  `parse_url`: artist, master or release page). A pinned entity is fetched by id, never searched; an empty url
+  removes the pin.
+- `track_len(track_id, length_ms, album_id)`: lengths from a matched album's tracklist, joined to the album's
+  scrobbled tracks by `mb.title_key`.
+
+`db.connect()` attaches it as `dg` (an empty in-memory stand-in when the file does not exist). The read side never
+mixes sources: `server.about` returns Discogs only when `mb.info` is empty, `listened()` uses `dg.track_len` only
+where `mb.track_len` has no `ok` row, and nothing in `discogs.py` writes to `mb.db`. `sources()` adds a `discogs`
+label for artists and albums MusicBrainz has no match for; `mb-missing` rows carry `discogs` (status) and
+`discogs_url`.
+
 ## Spotify (`app/spotify.py`)
 
 Raw plays live in `data/spotify.db` and are never rewritten by a rebuild:
@@ -237,7 +274,10 @@ Plain JavaScript, hash routing, no framework or build. `app.js` renders the page
 `admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
 
-The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist with the album's scrobbled tracks:
+The *About* block shows MusicBrainz data, or `discogsAbout` (labelled "From Discogs", with "Data provided by Discogs"
+linking to the Discogs page, as the API terms require) when only Discogs has the entity.
+
+The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist (else Discogs') with the album's scrobbled tracks:
 titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
@@ -248,6 +288,7 @@ stack the date under the label. The yearly chart fills years without scrobbles (
 
 In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
 albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,
-Replace), and ends with the source labels from `GET /api/admin/sources` and the
+Replace), for artists and albums without a MusicBrainz match **Link Discogs page…** (`discogsDialog`) when Discogs
+is on, and ends with the source labels from `GET /api/admin/sources` and the
 **Refresh data** button; while anything is queued the labels poll every 3 s and the page reloads (with a fresh image
 URL) once the refresh is stored.
