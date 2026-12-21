@@ -70,7 +70,8 @@ class Matching(unittest.TestCase):
             calls.append((path, params.get("query")))
             return answers(path, params)
         with mock.patch.object(mb, "_get", fake_get), mock.patch.object(mb, "artist_mbid", lambda a: arid), \
-                mock.patch.object(mb, "album_mbid", lambda al, ar: (None, release)):
+                mock.patch.object(mb, "album_mbid", lambda al, ar: (None, release)), \
+                mock.patch.object(mb, "_scrobbled", lambda al, ar: set()):
             used, _d = mb.fetch(kind, name, artist, None, album)
         return used, calls
 

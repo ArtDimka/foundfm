@@ -21,6 +21,7 @@ import edits  # noqa: E402
 import spotify  # noqa: E402
 import ext  # noqa: E402
 import discogs  # noqa: E402
+import deezer  # noqa: E402
 
 ROOT = dbmod.ROOT
 STATIC = Path(__file__).resolve().parent / "static"
@@ -73,12 +74,13 @@ def like(q):
 
 # ---------------------------------------------------------------- API
 def listened(c, w, a):
-    """Time listened, from MusicBrainz track lengths (Discogs' where MusicBrainz has none, only while the Discogs
-    fallback is on). Unknown lengths are extrapolated from the known share."""
-    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok' OR d.length_ms IS NOT NULL), 0) k, "
-                  "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms ELSE d.length_ms END), 0) ms "
+    """Time listened, from MusicBrainz track lengths (else Discogs', only while the Discogs fallback is on, else
+    Deezer's). Unknown lengths are extrapolated from the known share."""
+    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok' OR d.length_ms IS NOT NULL OR z.length_ms IS NOT NULL), 0) k, "
+                  "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms ELSE COALESCE(d.length_ms, z.length_ms) END), 0) ms "
                   "FROM scrobbles s LEFT JOIN mb.track_len m ON m.track_id = s.track_id "
-                  f"LEFT JOIN dg.track_len d ON d.track_id = s.track_id AND {int(not discogs.off())}{w}", a).fetchone()
+                  f"LEFT JOIN dg.track_len d ON d.track_id = s.track_id AND {int(not discogs.off())} "
+                  f"LEFT JOIN dz.track_len z ON z.track_id = s.track_id{w}", a).fetchone()
     cov = (r["k"] / r["n"]) if r["n"] else 0
     known = r["ms"] / 1000
     return {"known_seconds": known, "coverage": cov, "est_seconds": (known / cov) if cov else None}
@@ -281,11 +283,12 @@ def entity_basics(c, kind, eid):
 
 
 def about(kind, eid):
-    """The About block's data: MusicBrainz, or Discogs only when MusicBrainz has nothing (never mixed)."""
+    """The About block's data: MusicBrainz, else Discogs, else Deezer (one source, never mixed)."""
     m = mb.info(kind, eid)
     d = None if m or discogs.off() else discogs.info(kind, eid)   # off: could not be kept current, so not shown
     d, updating = discogs.fresh(kind, eid, d)   # older than the API terms allow: hidden and asked again
-    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating}
+    z = None if m or d or updating else deezer.info(kind, eid)
+    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating, "deezer": z}
 
 
 def api_artist(eid):
@@ -365,19 +368,6 @@ def api_search(q):
 UA = {"User-Agent": "FoundFM/0.1 (local personal scrobbler)"}
 
 
-def _fetch_json(url):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return json.load(r)
-
-
-def _same(a, b, loose=False):
-    n = lambda s: re.sub(r"[^\w]+", "", (s or "").casefold())
-    if n(a) == n(b):
-        return bool(n(a))
-    return bool(loose and n(a) and n(b) and (n(a) in n(b) or n(b) in n(a)))
-
-
 import queue
 
 _jobs = queue.Queue()
@@ -390,11 +380,11 @@ def _caa_urls(eid):
     r = c.execute("SELECT mbid FROM albums WHERE id = ?", (eid,)).fetchone()
     c.close()
     mbids, groups = [], []
-    if r and r["mbid"]:
-        mbids.append(r["mbid"])
     used, data = mb._blob("album", eid)
-    if used and used not in mbids:
+    if used:   # the release MusicBrainz data is about (it may have replaced a shorter edition Last.fm tagged)
         mbids.append(used)
+    if r and r["mbid"] and r["mbid"] not in mbids:
+        mbids.append(r["mbid"])
     rg = ((data or {}).get("release-group") or {}).get("id")
     if rg:
         groups.append(rg)
@@ -431,7 +421,7 @@ def purge_placeholders():
             continue
         (IMG_DIR / ".placeholders").mkdir(exist_ok=True)
         p.replace(IMG_DIR / ".placeholders" / p.name)
-        p.with_suffix(".miss").write_bytes(b"deezer")
+        p.with_suffix(".miss").write_bytes(MISS_TAG.encode())
         moved += 1
     return moved
 
@@ -441,7 +431,7 @@ def _fetch_image(kind, eid, force=False):
     or a .miss marker that records which sources were tried (so a later MBID can trigger a retry).
     force ("Refresh data"): a found image replaces the cached one; finding nothing keeps the old one."""
     path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
-    tried = ["deezer"]
+    tried = [MISS_TAG]
     if kind == "album":
         urls = _caa_urls(eid)
         tried.append(f"caa:{len(urls)}")   # a later MusicBrainz id means more urls than this, which earns a retry
@@ -453,28 +443,21 @@ def _fetch_image(kind, eid, force=False):
                 miss.unlink(missing_ok=True)
                 return
     c = conn()
-    url = None
     if kind == "artist":
         a = c.execute("SELECT name FROM artists WHERE id = ?", (eid,)).fetchone()
-        if a:
-            d = _fetch_json("https://api.deezer.com/search/artist?limit=3&q=" + urllib.parse.quote(a["name"]))
-            for it in d.get("data", []):
-                if _same(it.get("name"), a["name"]) and "/images/artist//" not in it.get("picture_big", ""):
-                    url = it.get("picture_big"); break
     else:
         a = c.execute("SELECT al.name, ar.name artist FROM albums al JOIN artists ar ON ar.id = al.artist_id "
                       "WHERE al.id = ?", (eid,)).fetchone()
-        if a:
-            plain = re.sub(r"\s*[\(\[][^)\]]*[\)\]]\s*", " ", a["name"]).strip() or a["name"]
-            for title in dict.fromkeys([a["name"], plain]):
-                d = _fetch_json("https://api.deezer.com/search/album?limit=5&q=" +
-                                urllib.parse.quote(f'artist:"{a["artist"]}" album:"{title}"'))
-                for it in d.get("data", []):
-                    if _same(it.get("title"), a["name"], loose=True) and _same(it.get("artist", {}).get("name"), a["artist"]):
-                        url = it.get("cover_big"); break
-                if url:
-                    break
     c.close()
+    url = None
+    if a and kind == "artist":
+        it = deezer.find_artist(a["name"]) or {}
+        if it.get("id") and not it.get("picture_big"):   # artists found through a track search carry no picture
+            it = deezer._get(f"/artist/{int(it['id'])}") or {}
+        if "/images/artist//" not in (it.get("picture_big") or "/images/artist//"):
+            url = it["picture_big"]
+    elif a:
+        url = (deezer.find_album(a["name"], a["artist"]) or {}).get("cover_big")
     body = None
     if url:
         req = urllib.request.Request(url, headers=UA)
@@ -531,6 +514,11 @@ def sources(kind, eid):
                         "status": "off" if discogs.off() and d["status"] == "missing" else d["status"],
                         "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
                         "detail": "linked by you" if d.get("pinned") else d.get("url")})
+        z = deezer.entry(kind, eid)
+        if e["status"] == "none" or z["status"] != "missing":   # the last fallback
+            out.append({"key": "deezer", "label": "Deezer",
+                        "status": "off" if deezer.off() and z["status"] == "missing" else z["status"],
+                        "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid), "detail": z.get("url")})
     else:
         # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
         # what the page waits for, so the page reloads with the cover once it arrives
@@ -567,6 +555,8 @@ def refresh(kind, eid, bulk=False):
         ext.request(eid)
     if discogs.wanted(kind, eid):
         discogs.request(kind, eid)
+    if deezer.wanted(kind, eid):
+        deezer.request(kind, eid)
     return sources(kind, eid)
 
 
@@ -579,12 +569,18 @@ def _img_status(kind, eid):
     return "none" if (IMG_DIR / f"{kind}-{eid}.miss").exists() else "missing"
 
 
+MISS_TAG = "dz2"   # the Deezer matcher a miss was found with; markers of an older matcher are tried once more
+
+
 def _miss_is_final(kind, eid, miss):
-    """A miss stands unless Cover Art Archive has more ids to try now than when the marker was written (the album got
-    a MusicBrainz id since). Markers from before the count was recorded count as 0 ids."""
+    """A miss stands unless it was written by an older Deezer matcher, or Cover Art Archive has more ids to try now
+    than when the marker was written (the album got a MusicBrainz id since). No count recorded counts as 0 ids."""
+    body = miss.read_bytes()
+    if MISS_TAG.encode() not in body.split(b","):
+        return False
     if kind != "album":
         return True
-    m = re.search(rb"caa:(\d+)", miss.read_bytes())
+    m = re.search(rb"caa:(\d+)", body)
     return len(_caa_urls(eid)) <= (int(m[1]) if m else 0)
 
 
@@ -703,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/admin/duplicates":
                 res = admin.duplicates(c, flat.get("kind", "artist"))
             elif p == "/api/admin/mb-missing":
-                res = {**admin.mb_missing(c, flat), "discogs": discogs.status()}
+                res = {**admin.mb_missing(c, flat), "discogs": discogs.status(), "deezer": deezer.status()}
             elif p == "/api/admin/mb-lookup":
                 res = admin.relink_preview(c, _kind(flat.get("kind")), int(flat["id"]), flat.get("key"))
             elif p == "/api/admin/track-totals":
@@ -870,6 +866,8 @@ def main():
         print("Deezer / iTunes: looking up albums for tracks scrobbled without one.", flush=True)
     if discogs.start():
         print("Discogs: looking up artists and albums MusicBrainz has no match for.", flush=True)
+    if deezer.start():
+        print("Deezer: looking up artists and albums neither MusicBrainz nor Discogs has.", flush=True)
     if spotify.start():
         print(f"Spotify: polling every {spotify.POLL_SECONDS // 60} min while connected.", flush=True)
     threading.Thread(target=_worker, daemon=True).start()

@@ -13,6 +13,7 @@ data/ids.db (stable ids) ───────────┘
 data/mb.db (MusicBrainz answers) ──► attached read-only as `mb`
 data/ext.db (Deezer / iTunes answers) ──► album suggestions in the clean-up queues
 data/discogs.db (Discogs fallback answers) ──► attached read-only as `dg`
+data/deezer.db (Deezer fallback answers) ──► attached read-only as `dz`
 data/img/ (artwork cache, custom images)
 ```
 
@@ -49,7 +50,7 @@ Operations reference entities by **key**, not by id, so they stay valid when the
 | `set_album` | `items: [{a, t, al, al_name, from_al?}]`, `scope: missing | all`; creates the album if needed, `al: null` clears; with `from_al` only the scrobbles filed under that album move (off a compilation) and `scope` is ignored |
 | `hide` | `a`, `t`, `ts|null`: drop one scrobble or all scrobbles of a track (with `null`, `until` = the newest play it had when the op was made: only plays up to then are dropped, later ones are new plays; ops made before `until` existed use their creation time) |
 | `relink_track` | `a`, `t`, `to: {artist: {name, mbid}, track: {name, mbid}, album: {name, mbid} | null}`: every scrobble of the track moves to that artist / track / album (existing entries, found by MBID or key, are joined and get the MBID filled in; otherwise created); the old album is dropped from those scrobbles |
-| `relink_album` | `a`, `k`, `to: {name, mbid}`, `artist: {name, mbid} | null`: the album takes that name and MBID (joining an existing one); with `artist` the album and the tracks scrobbled on it move to that artist |
+| `relink_album` | `a`, `k`, `to: {name, mbid}`, `artist: {name, mbid} | null`: the album takes that name and MBID (joining an existing one, whose MBID it replaces; the same for the track and album of `relink_track` and the artist of `relink_artist`, while merges only fill a missing MBID); with `artist` the album and the tracks scrobbled on it move to that artist |
 | `relink_artist` | `a`, `to: {name, mbid}`: the artist takes that name and MBID, merging into an existing artist with that MBID or name |
 
 The UI speaks ids; `admin.to_ops` translates them to keys and writes a human label. An op is never deleted:
@@ -89,9 +90,12 @@ is its top album's (or artist's) image and its queue state, so the page waits fo
 `PLACEHOLDERS` holds the md5 of Deezer's grey "no picture" silhouettes: `_fetch_image` treats such a download as nothing
 found, and `purge_placeholders` (at start-up) moves already cached ones to `data/img/.placeholders/` with a `.miss`.
 
-A `.miss` marker (`deezer` and, for albums, `caa:<n>`) records which sources were tried and how many Cover Art
+A `.miss` marker (`dz2` = `server.MISS_TAG`, the Deezer matcher version, and for albums `caa:<n>`) records which sources were tried and how many Cover Art
 Archive ids existed; `_miss_is_final` lets an album retry when there are more ids now, so a MusicBrainz id found
-later gets its cover without a manual refresh. Markers written before the count existed read as `caa:0`.
+later gets its cover without a manual refresh. Markers written before the count existed read as `caa:0`; markers
+without the current `MISS_TAG` (an older Deezer matcher) are not final, so each is tried once more. The Deezer
+search is `deezer.find_artist` / `find_album` (see [Deezer fallback](#deezer-fallback-appdeezerpy)); Cover Art
+Archive is tried with the release `mb_raw` is about first, then the album's MBID from the export.
 
 ## Admin API (`/api/admin/*`)
 
@@ -116,7 +120,7 @@ answer into a `relink_*` op (`admin._relink_op`), so the client never sends name
 are queued for a normal MusicBrainz refresh (about, genres, lengths, cover) and the response carries `go`, the new
 entity the UI navigates to.
 
-`GET sources?kind=&id=` lists per source (`mb`, `img` for artists / albums, `deezer` and `itunes` for tracks) a status
+`GET sources?kind=&id=` lists per source (`mb`, `img` for artists / albums plus `discogs` and `deezer` where MusicBrainz found nothing, `deezer` and `itunes` for tracks) a status
 (`ok`, `none` = asked and nothing found, `missing` = not asked yet, `custom` image, `off`), the check date, a detail
 (MBID, found album) and `queued` (null, 0 = being looked up now, n = place in the queue). `POST refresh {kind, id}`
 puts the entity at the end of the *refresh* queue of each worker: `mb.request` (cache ignored; the image is fetched
@@ -171,7 +175,12 @@ Searches (`_search`). A name is never accepted on score alone; the normalised na
   "X (feat. Y)" artist is looked up as X. Several artists of that name: each (up to 4) is asked for the user's two
   most played tracks of it, by `arid`; the first that has one wins, else the first exact name.
 - **Albums**: `release:(words) AND arid:<artist MBID>` when the artist is already resolved (title equal, else equal
-  `album_key`), then `release:"…" AND (artist:"…" OR artistname:"…")`.
+  `album_key`), then `release:"…" AND (artist:"…" OR artistname:"…")`. Of several equal titles `_release_rank` takes
+  the official one on an ordinary Album / EP / Single release group with the most tracks, earliest first.
+  After any album lookup (Last.fm MBID or search) `fuller` compares the release's tracklist with the tracks scrobbled
+  from the album (`title_key`): when some are missing, it browses the release group (`release?release-group=…&inc=recordings`)
+  and switches to the release holding most of them (ties by `_release_rank`). Two extra requests, only for such
+  albums. An MBID set by a `relink_*` op (`_pinned`, read from `edits.db`) is used as it is.
 - **Tracks**: first the tracklist of the track's album when that release is already stored (no request), then
   `recording:(words) AND arid:<artist MBID>` (25 hits), then the old `recording:"…" AND artist:"…"`. The artist id
   is what finds recordings credited to an alias, to several artists or as "X feat. Y"; words instead of a phrase
@@ -245,6 +254,26 @@ where `mb.track_len` has no `ok` row, and nothing in `discogs.py` writes to `mb.
 label for artists and albums MusicBrainz has no match for; `mb-missing` rows carry `discogs` (status) and
 `discogs_url`.
 
+## Deezer fallback (`app/deezer.py`)
+
+The last source for the About block: artists and albums whose MusicBrainz lookup is `none` and that have no `ok`
+Discogs answer (`_jobs`, most scrobbles first, re-scanned every 10 minutes), plus **Refresh data** where
+MusicBrainz found nothing (`wanted`). One daemon thread; every call goes through `_get` (>= 0.25 s between request
+starts, shared with the image worker; Deezer's quota error code 4 waits 5 s). `FOUNDFM_NO_DEEZER=1` turns the worker
+off; the image matcher still works.
+
+Matching: `find_artist` takes an exact `name_key` match from `/search/artist`, else the artist of a `/search` track
+hit (the artist search misses some). `find_album` looks in that artist's `/artist/{id}/albums` first, then
+`/search/album` with plain words (the `artist:"…" album:"…"` syntax returns nothing for many artists); the title
+must match by `mb.album_key`, ignoring a "Vol. 1" only one side has (`same_album`); albums before EPs before
+singles, earliest first.
+
+`data/deezer.db` (schema `db.DZ_SCHEMA`): `dz_raw(kind, local_id, dzid, status, data, checked_at)` with trimmed
+JSON (artist: link, release and fan counts, latest releases; album: link, date, label, type, genres, UPC, track
+count, length, tracklist), and `track_len` filled from the album tracklist. A lookup that finds nothing keeps an
+earlier answer. `server.about` returns `deezer` only when neither `mb` nor `discogs` has data (and Discogs is not
+updating); `listened()` uses `dz.track_len` after MusicBrainz and Discogs.
+
 ## Spotify (`app/spotify.py`)
 
 Raw plays live in `data/spotify.db` and are never rewritten by a rebuild:
@@ -284,9 +313,9 @@ Plain JavaScript, hash routing, no framework or build. `app.js` renders the page
 hand-written SVG. Nothing is loaded from a CDN.
 
 The *About* block shows MusicBrainz data, or `discogsAbout` (labelled "From Discogs", with "Data provided by Discogs"
-linking to the Discogs page, as the API terms require) when only Discogs has the entity.
+linking to the Discogs page, as the API terms require) when only Discogs has the entity, else `deezerAbout` ("From Deezer") when only Deezer has it.
 
-The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist (else Discogs') with the album's scrobbled tracks:
+The album page's *Tracks* section (`albumTracks`) merges the MusicBrainz tracklist (else Discogs', else Deezer's) with the album's scrobbled tracks:
 titles are matched with letters and digits only, without "feat. …" / "п.у. …", ё = е. Tracks never played are dimmed;
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.

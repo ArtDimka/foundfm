@@ -23,6 +23,7 @@ DB_PATH = DATA / "foundfm.db"
 IDS_DB = DATA / "ids.db"
 MB_DB = DATA / "mb.db"
 DG_DB = DATA / "discogs.db"
+DZ_DB = DATA / "deezer.db"
 SPOTIFY_DB = DATA / "spotify.db"
 DEFAULT_CSV = config.csv_path()
 SEP = "\x1f"
@@ -54,6 +55,14 @@ CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms IN
     checked_at INTEGER NOT NULL);
 """
 
+# data/deezer.db (app/deezer.py): the last fallback, attached as `dz`.
+DZ_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dz_raw (kind TEXT NOT NULL, local_id INTEGER NOT NULL, dzid INTEGER, status TEXT NOT NULL,
+    data TEXT, checked_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms INTEGER NOT NULL, album_id INTEGER,
+    checked_at INTEGER NOT NULL);
+"""
+
 
 def norm(s: str) -> str:
     return " ".join((s or "").split()).casefold()
@@ -65,8 +74,8 @@ def fold(s) -> str:
 
 
 def connect():
-    """Read-only connection to the library, with the MusicBrainz database attached as `mb` and the Discogs one as
-    `dg` (an empty stand-in when Discogs was never used, so queries need no special case)."""
+    """Read-only connection to the library, with the MusicBrainz database attached as `mb`, the Discogs one as `dg`
+    and the Deezer one as `dz` (empty stand-ins when never used, so queries need no special case)."""
     c = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     c.create_function("fold", 1, fold, deterministic=True)
@@ -76,6 +85,11 @@ def connect():
     else:
         c.execute("ATTACH DATABASE ':memory:' AS dg")
         c.executescript(DG_SCHEMA.replace("EXISTS ", "EXISTS dg."))
+    if DZ_DB.exists():
+        c.execute(f"ATTACH DATABASE 'file:{DZ_DB.as_posix()}?mode=ro' AS dz")
+    else:
+        c.execute("ATTACH DATABASE ':memory:' AS dz")
+        c.executescript(DZ_SCHEMA.replace("EXISTS ", "EXISTS dz."))
     return c
 
 
@@ -345,29 +359,30 @@ def _clean(name):
     return " ".join((name or "").split())
 
 
-def _target_artist(lib, to):
+def _target_artist(lib, to, force=False):
     """Key of the artist a MusicBrainz link points at: the one already carrying that MBID, else the one of that name,
-    else a new one. A missing MBID on an existing artist is filled in."""
+    else a new one. A missing MBID on an existing artist is filled in (force: replaced, the link was chosen by hand)."""
     name, mbid = _clean(to.get("name")), to.get("mbid") or None
     if not name:
         raise ValueError("artist name is empty")
     ak = next((k for k, v in lib.artists.items() if mbid and v[1] == mbid), None) or norm(name)
     if ak not in lib.artists:
         lib.artists[ak] = [name, mbid]
-    elif not lib.artists[ak][1]:
+    elif mbid and (force or not lib.artists[ak][1]):
         lib.artists[ak][1] = mbid
     return ak
 
 
-def _target_entry(table, ak, to):
-    """Key part (track / album key) of an entry of that artist for a MusicBrainz name + MBID; created when missing."""
+def _target_entry(table, ak, to, force=False):
+    """Key part (track / album key) of an entry of that artist for a MusicBrainz name + MBID; created when missing.
+    force: the MBID replaces the one an entry of that name already has (a link chosen by hand)."""
     name, mbid = _clean(to.get("name")), to.get("mbid") or None
     if not name:
         raise ValueError("name is empty")
     k = next((k[1] for k, v in table.items() if k[0] == ak and mbid and v[1] == mbid), None) or norm(name)
     if (ak, k) not in table:
         table[(ak, k)] = [name, mbid]
-    elif not table[(ak, k)][1]:
+    elif mbid and (force or not table[(ak, k)][1]):
         table[(ak, k)][1] = mbid
     return k
 
@@ -388,8 +403,8 @@ def _relink_track(lib, idx, p):
     if not rows or (a, t) not in lib.tracks:
         return "skipped: track not found"
     ak = _target_artist(lib, to["artist"])
-    tk = _target_entry(lib.tracks, ak, to["track"])
-    alk = _target_entry(lib.albums, ak, to["album"]) if to.get("album") else None
+    tk = _target_entry(lib.tracks, ak, to["track"], force=True)
+    alk = _target_entry(lib.albums, ak, to["album"], force=True) if to.get("album") else None
     _move_rows(idx, rows, ak, tk, alk)   # the old album belongs to the old artist: every scrobble gets the new one
     return None
 
@@ -398,7 +413,7 @@ def _relink_artist(lib, idx, p):
     a, to = p["a"], p["to"]
     if a not in lib.artists:
         return "skipped: artist not found"
-    ak = _target_artist(lib, to)
+    ak = _target_artist(lib, to, force=True)
     if ak == a:
         lib.artists[a][0] = _clean(to["name"])
         return None
@@ -411,7 +426,7 @@ def _relink_album(lib, idx, p):
     if (a, k) not in lib.albums or not rows:
         return "skipped: album not found"
     ak = _target_artist(lib, p["artist"]) if p.get("artist") else a
-    alk = _target_entry(lib.albums, ak, to)
+    alk = _target_entry(lib.albums, ak, to, force=True)
     if ak == a:
         for r in rows:
             r[2] = alk
@@ -581,7 +596,8 @@ def build(csv_path: Path = DEFAULT_CSV, db_path: Path = DB_PATH, ops: list = Non
 
 
 if __name__ == "__main__":
+    import edits   # the edit log is replayed, as on every other rebuild
     src = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CSV
-    res = build(src)
+    res = edits.dbmod.build(src, edits.dbmod.DB_PATH, edits.active())
     res.pop("op_status")
     print(res)

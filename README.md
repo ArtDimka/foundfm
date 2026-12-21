@@ -62,7 +62,7 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Overview | Totals, scrobbles over time, top artists / tracks / albums for a period (7D to All, or a year), latest scrobbles, time listened |
 | Scrobbles | Full history, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
 | Artists, Albums, Tracks | Ranked lists with bars, filter, paging; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
-| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits). An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
+| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
 | Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
 
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still
@@ -77,7 +77,7 @@ Press **✎ Edit** in the header. Edit buttons appear on artist, album and track
 scrobble row, and three extra pages.
 
 Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track:
-MusicBrainz plus the image for artists and albums, MusicBrainz, Deezer and iTunes for tracks. ✓ found, ✗ looked up
+MusicBrainz plus the image for artists and albums (and Discogs / Deezer where MusicBrainz found nothing), MusicBrainz, Deezer and iTunes for tracks. ✓ found, ✗ looked up
 and nothing found, … not looked up yet; hover for the date and what was found. **Refresh data** looks the page up
 again in every source, as the next job of each background queue (so the MusicBrainz limit of one request a second
 holds; expect anything from a few seconds to a minute when MusicBrainz is busy), then reloads the page. A refreshed
@@ -111,7 +111,8 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
   the album from the recording's releases (ordinary albums, EPs and singles first, or no album). Every scrobble of
   the track moves to that artist and album, replacing the old album. If the artist or track is already in your
   library the scrobbles join it, otherwise it is created with its MusicBrainz id.
-- *Album*: paste a **release** or **release-group** page. The album takes MusicBrainz's title and id; if the page
+- *Album*: paste a **release** or **release-group** page. The album takes MusicBrainz's title and id (replacing the
+  id it had, for example the one Last.fm tagged, and the release you chose is used as it is); if the page
   belongs to another artist you can also move the album, with the tracks scrobbled on it, to that artist
   (never offered for Various Artists).
 - *Artist*: paste an **artist** page. The artist takes MusicBrainz's name and id, and merges into the one already in
@@ -222,6 +223,12 @@ items first, and is resumable.
   album, and `python app/mb.py recheck 20` looks the first 20 up again. Stop the server first (recheck refuses to
   run next to it, it would be a second MusicBrainz caller) and keep the number small: with MusicBrainz's frequent
   "busy" answers a track takes 3 to 25 seconds.
+- An album is one MusicBrainz *release*, one edition among several (an early 6-track digital release, the full
+  album, a deluxe). Last.fm's album id is used when the export has one; otherwise the search takes, of the releases
+  with that title, an official ordinary album / EP / single with the most tracks. Either way, if tracks you scrobbled
+  from that album are missing from the release, FoundFM looks through the other releases of the same release group
+  and switches to the one that has most of them (two more requests, only for such albums). A release you chose with
+  **Replace from MusicBrainz…** is kept as it is.
 
 ## Album suggestions from Deezer and iTunes
 
@@ -282,10 +289,25 @@ api.discogs.com, and never appears in logs or API answers. Without a token nothi
   trademark of Zink Media, LLC.
 - `FOUNDFM_NO_DISCOGS=1` switches it off (test instances).
 
+## Deezer fallback
+
+Where MusicBrainz found nothing and Discogs has no answer (or no token is set), FoundFM asks Deezer, which knows
+many small and recent artists the other two lack. No key; one worker, most scrobbled first, a request start every
+0.25 s at most (Deezer allows 50 per 5 s), answers kept in `data/deezer.db`.
+
+The *About* block then says "From Deezer": for an artist the number of releases and fans on Deezer and the latest
+releases, for an album the release type and date, label, genres, track count, length and UPC. An album page shows
+Deezer's tracklist with lengths, and those lengths count towards *Time listened* where MusicBrainz and Discogs have
+none. The artist name must match exactly (Deezer's artist search, else the artists of a track search); an album is
+looked for in that artist's Deezer discography, then in an album search, and its title must match apart from edition
+tags (a "Vol. 1" that only one side has is ignored). **Refresh data** asks again. `FOUNDFM_NO_DEEZER=1` switches the
+fallback off (test instances).
+
 ## Artwork
 
 Artist pictures come from Deezer. Album covers come from the Cover Art Archive by exact MusicBrainz id when one is
-known, otherwise from Deezer. Images are fetched lazily, cached in `data/img/`, and anything not found shows a
+known (the release MusicBrainz data is about first, then the id from the export), otherwise from Deezer, matched the
+same way as the [Deezer fallback](#deezer-fallback). Images are fetched lazily, cached in `data/img/`, and anything not found shows a
 coloured placeholder. Custom images you set in edit mode win over both.
 
 Deezer answers for an artist it has no picture of with a grey silhouette; FoundFM recognises it and shows the
@@ -295,8 +317,8 @@ A track shows the cover of the album it was scrobbled on most, and its artist's 
 The track switches to the album's cover as soon as one exists, even if it is found later (the track page waits for
 it like for any other refresh, and a borrowed picture is never remembered for good). A *not found* is remembered in
 `data/img/` as a `.miss` file so the same lookup is not repeated on every page view; an album with a miss is looked
-up again once Cover Art Archive has an id for it that was not known before (it got a MusicBrainz id), and
-**Refresh data** forces a new lookup.
+up again once Cover Art Archive has an id for it that was not known before (it got a MusicBrainz id). A miss
+written by an older Deezer matcher is tried once more with the current one, and **Refresh data** forces a new lookup.
 
 ## Configuration
 
@@ -352,6 +374,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 | `data/ext.db` | Deezer / iTunes answers; rebuildable, but at one track every few seconds it takes hours |
 | `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
 | `data/discogs.db` | Discogs answers and the Discogs links you set; the links cannot be rebuilt |
+| `data/deezer.db` | Deezer fallback answers; rebuildable in under an hour |
 | `data/img/custom/` | images you set in edit mode |
 | `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |
 
@@ -384,6 +407,7 @@ app/admin.py        edit requests, clean-up queues, custom images
 app/mb.py           MusicBrainz harvester (1 request per second), recording re-check
 app/ext.py          Deezer / iTunes album lookups for tracks without an album
 app/discogs.py      Discogs fallback for artists / albums MusicBrainz has no match for (needs a token)
+app/deezer.py       Deezer fallback for artists / albums neither has, and the Deezer matcher behind artwork
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/config.py       settings
 app/static/         the web app (index.html, app.js, admin.js, style.css)
@@ -398,7 +422,7 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 
 All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
 (names, the MusicBrainz ids of links you paste, and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
-album names, and artist and track names of tracks without an album or after **Refresh data** on a track), and
+album names for artwork and for entries MusicBrainz has no match for, and artist and track names of tracks without an album or after **Refresh data** on a track), and
 itunes.apple.com (artist and track names, in the same cases). With a Discogs token, also api.discogs.com (the names
 of artists and albums MusicBrainz has no match for, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you

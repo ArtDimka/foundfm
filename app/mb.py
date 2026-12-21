@@ -266,15 +266,14 @@ def _search(kind, name, artist, album=None):
             d = _get("release", {"query": f"release:({_words(name)}) AND arid:{arid}", "limit": 25})
             hits = (d or {}).get("releases", [])
             for test in (lambda t: _norm(t) == _norm(name), lambda t: album_key(t) == album_key(name)):
-                for it in hits:
-                    if test(it.get("title")):
-                        return it["id"]
+                same = [it for it in hits if test(it.get("title"))]
+                if same:
+                    return min(same, key=_release_rank)["id"]
         d = _get("release", {"query": f'release:"{_lucene(name)}" AND (artist:"{_lucene(artist)}" OR '
                                       f'artistname:"{_lucene(artist)}")', "limit": 10})
-        for it in (d or {}).get("releases", []):
-            if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name):
-                return it["id"]
-        return None
+        same = [it for it in (d or {}).get("releases", [])
+                if it.get("score", 0) >= 90 and _norm(it.get("title")) == _norm(name)]
+        return min(same, key=_release_rank)["id"] if same else None
     if album:
         found = from_tracklist(album_mbid(album, artist)[1], name)
         if found:
@@ -288,9 +287,79 @@ def _search(kind, name, artist, album=None):
     return pick_recording((d or {}).get("recordings", []), name, album)
 
 
+def _release_rank(rel):
+    """Releases of one album title, best first: official, an ordinary album / EP / single, the most tracks, earliest."""
+    count = rel.get("track-count") or sum(len(m.get("tracks") or []) or m.get("track-count", 0)
+                                          for m in rel.get("media") or [])
+    return rel.get("status") != "Official", not _studio(rel), -count, rel.get("date") or "9999"
+
+
+def _keys(release):
+    """title_keys of every track on a release (track and recording titles)."""
+    out = set()
+    for m in release.get("media") or []:
+        for t in m.get("tracks") or []:
+            out |= {title_key(t.get("title")), title_key((t.get("recording") or {}).get("title"))}
+    return out - {""}
+
+
+def _scrobbled(album, artist):
+    main = sqlite3.connect(f"file:{dbmod.DB_PATH.as_posix()}?mode=ro", uri=True)
+    try:
+        rows = main.execute("SELECT DISTINCT t.name FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
+                            "JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id "
+                            "WHERE al.name = ? AND ar.name = ?", (album, artist)).fetchall()
+    finally:
+        main.close()
+    return {title_key(r[0]) for r in rows} - {""}
+
+
+def _pinned(mbid):
+    """Was this MBID chosen by hand (Replace from MusicBrainz)? Then it is used as it is."""
+    p = dbmod.DATA / "edits.db"
+    if not mbid or not p.exists():
+        return False
+    c = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+    try:
+        return bool(c.execute("SELECT 1 FROM ops WHERE undone = 0 AND type LIKE 'relink_%' AND payload LIKE ?",
+                              (f'%"{mbid}"%',)).fetchone())
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        c.close()
+
+
+def fuller(used, d, album, artist):
+    """A release that lacks tracks scrobbled from this album gives way to the release of the same release group that
+    has the most of them (then by _release_rank): Last.fm often tags an early edition (a single, a short first
+    version), and a search may hit one too. -> (mbid, data), the same ones when nothing better exists.
+    Costs two requests, and only for albums missing scrobbled tracks."""
+    ours = _scrobbled(album, artist)
+    have = _keys(d)
+    if not ours or ours <= have or _pinned(used):
+        return used, d
+    rg = (d.get("release-group") or {}).get("id")
+    if not rg:
+        return used, d
+    rels = (_get("release", {"release-group": rg, "inc": "recordings", "limit": 100}) or {}).get("releases", [])
+    best = min(rels, key=lambda r: (-len(ours & _keys(r)), _release_rank(r)), default=None)
+    if not best or best["id"] == used or len(ours & _keys(best)) <= len(ours & have):
+        return used, d
+    full = _get(f"release/{best['id']}", {"inc": INC["album"]})
+    return (best["id"], full) if full else (used, d)
+
+
 def fetch(kind, name, artist, mbid, album=None):
     """-> (mbid_used, data or None). Direct lookup by the Last.fm MBID first, else search then lookup.
-    `album`: for a track, the album it was scrobbled with most (picks the matching recording)."""
+    `album`: for a track, the album it was scrobbled with most (picks the matching recording).
+    An album's release is then checked against the tracks scrobbled from it (`fuller`)."""
+    used, d = _fetch(kind, name, artist, mbid, album)
+    if kind == "album" and d:
+        used, d = fuller(used, d, name, artist)
+    return used, d
+
+
+def _fetch(kind, name, artist, mbid, album=None):
     inc = {"inc": INC[kind]}
     if mbid:
         d = _get(f"{PATH[kind]}/{mbid}", inc)

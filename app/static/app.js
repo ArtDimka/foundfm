@@ -236,7 +236,7 @@ function dur(L) {   // L = {est_seconds, coverage}
   const h = L.est_seconds / 3600;
   const v = h >= 100 ? fmt(Math.round(h)) + ' h' : h >= 1 ? h.toFixed(1) + ' h' : Math.round(L.est_seconds / 60) + ' min';
   const pct = Math.round(L.coverage * 100);
-  return [(pct < 100 ? '≈ ' : '') + v, `Based on ${pct}% of scrobbles with a known track length (MusicBrainz, Discogs where it has none)${pct < 100 ? '; the rest is extrapolated' : ''}`];
+  return [(pct < 100 ? '≈ ' : '') + v, `Based on ${pct}% of scrobbles with a known track length (MusicBrainz, else Discogs, else Deezer)${pct < 100 ? '; the rest is extrapolated' : ''}`];
 }
 const timeTile = L => { const [v, t] = dur(L); return tile(v, 'Time listened', t); };
 
@@ -261,10 +261,25 @@ function discogsAbout(kind, d) {
     <div class="links"><a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Discogs</a>${links}</div>
     <p class="muted dg-src">From Discogs: MusicBrainz has no match for this ${kind}. ${d.pinned ? 'Linked by you' : `Matched by name to a Discogs ${what}`}. Data provided by <a href="${esc(d.url)}" target="_blank" rel="noopener">Discogs</a>.</p></div>`);
 }
-function aboutBlock(kind, m, dg, dgOn, dgUpd) {
+// Deezer: the last fallback, where neither MusicBrainz nor Discogs has the artist / album
+function deezerAbout(kind, d) {
+  let kv, extra = '';
+  if (kind === 'artist') {
+    kv = MBF('Releases on Deezer', d.nb_album) + MBF('Fans on Deezer', d.nb_fan ? fmt(d.nb_fan) : '');
+    if (d.releases?.length) extra = `<div class="kv"><span>Latest releases</span><b>${d.releases.map(r => esc([r.title, r.type, (r.date || '').slice(0, 4)].filter(Boolean).join(' · '))).join('<br>')}</b></div>`;
+  } else {
+    kv = MBF('Release type', d.type) + MBF('Released', d.released) + MBF('Label', d.label) + MBF('Tracks', d.nb_tracks || d.tracklist?.length)
+      + MBF('Length', d.duration ? `${Math.round(d.duration / 60)} min` : '') + MBF('UPC', d.upc);
+  }
+  return sec('About', `<div class="about">${chips(d.genres, 'g')}<div class="kvs">${kv}${extra}</div>
+    <div class="links"><a href="${esc(d.link)}" target="_blank" rel="noopener noreferrer">Deezer</a></div>
+    <p class="muted dg-src">From Deezer: neither MusicBrainz nor Discogs has this ${kind}. Matched by name.</p></div>`);
+}
+function aboutBlock(kind, m, dg, dgOn, dgUpd, dz) {
   if (!m && dg) return discogsAbout(kind, dg);
+  if (!m && dz && !dgUpd) return deezerAbout(kind, dz);
   if (!m && dgUpd) return sec('About', '<div class="muted">Updating from Discogs… (its data is shown at most six hours old; this page refreshes when the new answer is in)</div>');
-  if (!m) return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.${dgOn && kind !== 'track' ? ' Where MusicBrainz finds nothing, FoundFM also asks Discogs; its data shows here when it finds a clear match.' : ''}</div>`);
+  if (!m) return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.${kind !== 'track' ? ` Where MusicBrainz finds nothing, FoundFM also asks ${dgOn ? 'Discogs, then Deezer' : 'Deezer'}; their data shows here when they find a clear match.` : ''}</div>`);
   let kv = '';
   if (kind === 'artist') {
     kv = MBF('Type', [m.type, m.gender].filter(Boolean).join(' · ')) + MBF('Country', m.area || m.country) + MBF('Origin', m.begin_area)
@@ -452,18 +467,18 @@ async function pEntity(kind, id, token) {
   if (e.discogs_updating) pollDiscogs(kind, id, token);
   return `<div class="ent">${art(kind, e.id, e.name, 'sq', 200)}<div class="meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : ''}</div></div>
     ${sec('Listening history', `<div class="chart">${barChart(tl.items, { unit: 'month' })}</div>`)}
-    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating)}
+    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}
     ${body}
     ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
 }
 
-/* album page: the release's tracklist (MusicBrainz, else Discogs) merged with the scrobbles; played tracks lit, never played dimmed */
+/* album page: the release's tracklist (MusicBrainz, else Discogs, else Deezer) merged with the scrobbles; played tracks lit, never played dimmed */
 let ALB = null, albSort = 'album';
 // one track under two spellings: letters and digits only, no "feat. …" / "п.у. …", ё = е
 const tkey = s => (s || '').replace(/\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)(?![\p{L}]).*$/iu, '')
   .normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
 function albumTracks() {
-  const e = ALB, tl = e.mb?.tracklist || e.discogs?.tracklist || [];
+  const e = ALB, tl = e.mb?.tracklist || e.discogs?.tracklist || e.deezer?.tracklist || [];
   const plays = new Map();
   e.tracks.forEach(t => { const k = tkey(t.name), p = plays.get(k); if (p) p.c += t.c; else plays.set(k, { id: t.id, name: t.name, c: t.c }); });
   const used = new Set();
@@ -478,7 +493,8 @@ function albumTracks() {
   const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
   const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
-  const dgNote = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>` : '';
+  const dgNote = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>`
+    : !e.mb?.tracklist && !e.discogs?.tracklist?.length && e.deezer?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths from <a href="${esc(e.deezer.link)}" target="_blank" rel="noopener">Deezer</a>.</p>` : '';
   return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div>${dgNote}</section>`;
 }
 document.addEventListener('click', e => {

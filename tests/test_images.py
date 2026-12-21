@@ -51,7 +51,7 @@ class TestImages(Base):
         self.assertEqual((st, path.name, final), ("ok", f"album-{self.alid}.jpg", True))
 
     def test_artist_image_is_only_a_provisional_fallback(self):
-        self.put(f"album-{self.alid}.miss", b"deezer,caa:0")
+        self.put(f"album-{self.alid}.miss", b"dz2,caa:0")
         self.put(f"artist-{self.arid}.jpg")
         st, path, final = server.image_for("track", self.tid)
         self.assertEqual((st, path.name, final), ("ok", f"artist-{self.arid}.jpg", False))
@@ -59,23 +59,29 @@ class TestImages(Base):
         self.assertEqual(server.image_for("track", self.tid)[1].name, f"album-{self.alid}.jpg")
 
     def test_no_image_at_all_is_not_final_for_a_track(self):
-        self.put(f"artist-{self.arid}.miss", b"deezer")
+        self.put(f"artist-{self.arid}.miss", b"dz2")
         self.assertEqual(server.image_for("track", self.nid), ("miss", None, False))
         self.assertEqual(server.image_for("artist", self.arid), ("miss", None, True))
 
     def test_miss_is_retried_when_cover_art_archive_gets_more_ids(self):
         miss = server.IMG_DIR / f"album-{self.alid}.miss"
-        miss.write_bytes(b"deezer,caa:0")
+        miss.write_bytes(b"dz2,caa:0")
         self.assertTrue(server._miss_is_final("album", self.alid, miss))            # nothing new to try
         self.caa = ["u1"]
         self.assertFalse(server._miss_is_final("album", self.alid, miss))           # got a MusicBrainz id since
-        miss.write_bytes(b"deezer,caa:1")
+        miss.write_bytes(b"dz2,caa:1")
         self.assertTrue(server._miss_is_final("album", self.alid, miss))            # that one was tried
         self.caa = ["u1", "u2"]
         self.assertFalse(server._miss_is_final("album", self.alid, miss))           # its release group appeared
-        miss.write_bytes(b"deezer,caa")                                             # marker from before the count existed
+        miss.write_bytes(b"dz2,caa")                                                # marker from before the count existed
         self.assertFalse(server._miss_is_final("album", self.alid, miss))
         self.assertTrue(server._miss_is_final("artist", self.arid, miss))
+
+    def test_miss_of_an_older_deezer_matcher_is_tried_again(self):
+        miss = server.IMG_DIR / f"artist-{self.arid}.miss"
+        for old in (b"deezer", b"deezer,caa:0"):
+            miss.write_bytes(old)
+            self.assertFalse(server._miss_is_final("artist", self.arid, miss))
 
     def test_grey_placeholder_pictures_are_recognised_and_moved_aside(self):
         fake = b"not really a silhouette"
