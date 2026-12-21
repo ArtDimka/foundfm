@@ -22,6 +22,7 @@ ROOT, DATA = config.ROOT, config.DATA
 DB_PATH = DATA / "foundfm.db"
 IDS_DB = DATA / "ids.db"
 MB_DB = DATA / "mb.db"
+DG_DB = DATA / "discogs.db"
 SPOTIFY_DB = DATA / "spotify.db"
 DEFAULT_CSV = config.csv_path()
 SEP = "\x1f"
@@ -43,6 +44,16 @@ CREATE INDEX ix_s_album ON scrobbles(album_id, ts);
 CREATE INDEX ix_s_track ON scrobbles(track_id, ts);
 """
 
+# data/discogs.db (app/discogs.py): the Discogs fallback. Here because connect() attaches it as `dg`.
+DG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dg_raw (kind TEXT NOT NULL, local_id INTEGER NOT NULL, dgtype TEXT, dgid INTEGER,
+    status TEXT NOT NULL, data TEXT, checked_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+CREATE TABLE IF NOT EXISTS dg_pin (kind TEXT NOT NULL, local_id INTEGER NOT NULL, dgtype TEXT NOT NULL,
+    dgid INTEGER NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY (kind, local_id));
+CREATE TABLE IF NOT EXISTS track_len (track_id INTEGER PRIMARY KEY, length_ms INTEGER NOT NULL, album_id INTEGER,
+    checked_at INTEGER NOT NULL);
+"""
+
 
 def norm(s: str) -> str:
     return " ".join((s or "").split()).casefold()
@@ -54,11 +65,17 @@ def fold(s) -> str:
 
 
 def connect():
-    """Read-only connection to the library, with the MusicBrainz database attached as `mb`."""
+    """Read-only connection to the library, with the MusicBrainz database attached as `mb` and the Discogs one as
+    `dg` (an empty stand-in when Discogs was never used, so queries need no special case)."""
     c = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     c.create_function("fold", 1, fold, deterministic=True)
     c.execute(f"ATTACH DATABASE 'file:{MB_DB.as_posix()}?mode=ro' AS mb")
+    if DG_DB.exists():
+        c.execute(f"ATTACH DATABASE 'file:{DG_DB.as_posix()}?mode=ro' AS dg")
+    else:
+        c.execute("ATTACH DATABASE ':memory:' AS dg")
+        c.executescript(DG_SCHEMA.replace("EXISTS ", "EXISTS dg."))
     return c
 
 

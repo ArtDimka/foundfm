@@ -722,9 +722,16 @@ def mb_missing(c, q):
         raise Bad("unknown kind")
     total = c.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
     # wrapped: albums / tracks join artists too, so a bare `name` in ORDER BY is ambiguous
-    rows = c.execute(f"SELECT * FROM ({sql}) ORDER BY n DESC, name COLLATE NOCASE LIMIT ? OFFSET ?",
-                     (limit, offset)).fetchall()
-    return {"kind": kind, "total": total, "items": [dict(r) for r in rows]}
+    rows = c.execute(f"SELECT x.*, d.status discogs, d.dgtype, d.dgid FROM ({sql}) x "
+                     "LEFT JOIN dg.dg_raw d ON d.kind = ? AND d.local_id = x.id "
+                     "ORDER BY x.n DESC, x.name COLLATE NOCASE LIMIT ? OFFSET ?", (kind, limit, offset)).fetchall()
+    items = []
+    for r in rows:   # discogs: what the Discogs fallback made of it (ok | none | ambiguous | None = not asked yet)
+        it = dict(r)
+        t, i = it.pop("dgtype"), it.pop("dgid")
+        it["discogs_url"] = f"https://www.discogs.com/{t}/{i}" if t and it["discogs"] == "ok" else None
+        items.append(it)
+    return {"kind": kind, "total": total, "items": items}
 
 
 def pick(c, q):

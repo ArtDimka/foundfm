@@ -9,6 +9,8 @@
   port                   default 8790
   spotify_client_id      Client ID of your own Spotify app; turns on Spotify scrobbling (see README)
   spotify_poll_minutes   how often to ask Spotify for recently played tracks (default 10)
+  discogs_token          Discogs personal access token; turns on the Discogs fallback for artists and albums
+                         MusicBrainz has no match for (see README). Without it nothing is sent to Discogs.
 """
 import json
 import os
@@ -20,12 +22,13 @@ DATA = Path(os.environ["FOUNDFM_DATA"]) if os.environ.get("FOUNDFM_DATA") else R
 
 _ENV = {"csv": "FOUNDFM_CSV", "username": "FOUNDFM_USERNAME", "timezone": "FOUNDFM_TZ",
         "timezone_offset_hours": "FOUNDFM_TZ_OFFSET_HOURS", "contact": "FOUNDFM_CONTACT", "port": "FOUNDFM_PORT",
-        "spotify_client_id": "FOUNDFM_SPOTIFY_CLIENT_ID", "spotify_poll_minutes": "FOUNDFM_SPOTIFY_POLL_MINUTES"}
+        "spotify_client_id": "FOUNDFM_SPOTIFY_CLIENT_ID", "spotify_poll_minutes": "FOUNDFM_SPOTIFY_POLL_MINUTES",
+        "discogs_token": "FOUNDFM_DISCOGS_TOKEN"}
 
 
 def _load():
     cfg = {"timezone": "UTC", "timezone_offset_hours": 0, "contact": None, "port": 8790, "username": None, "csv": None,
-           "spotify_client_id": None, "spotify_poll_minutes": 10}
+           "spotify_client_id": None, "spotify_poll_minutes": 10, "discogs_token": None}
     f = DATA / "config.json"
     if f.exists():
         cfg.update(json.loads(f.read_text(encoding="utf-8")))
