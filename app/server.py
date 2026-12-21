@@ -20,6 +20,7 @@ import admin  # noqa: E402
 import edits  # noqa: E402
 import spotify  # noqa: E402
 import ext  # noqa: E402
+import discogs  # noqa: E402
 
 ROOT = dbmod.ROOT
 STATIC = Path(__file__).resolve().parent / "static"
@@ -72,10 +73,12 @@ def like(q):
 
 # ---------------------------------------------------------------- API
 def listened(c, w, a):
-    """Time listened, from MusicBrainz track lengths. Unknown lengths are extrapolated from the known share."""
-    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok'), 0) k, "
-                  "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms END), 0) ms "
-                  f"FROM scrobbles s LEFT JOIN mb.track_len m ON m.track_id = s.track_id{w}", a).fetchone()
+    """Time listened, from MusicBrainz track lengths (Discogs' where MusicBrainz has none, only while the Discogs
+    fallback is on). Unknown lengths are extrapolated from the known share."""
+    r = c.execute("SELECT COUNT(*) n, COALESCE(SUM(m.status = 'ok' OR d.length_ms IS NOT NULL), 0) k, "
+                  "COALESCE(SUM(CASE WHEN m.status = 'ok' THEN m.length_ms ELSE d.length_ms END), 0) ms "
+                  "FROM scrobbles s LEFT JOIN mb.track_len m ON m.track_id = s.track_id "
+                  f"LEFT JOIN dg.track_len d ON d.track_id = s.track_id AND {int(not discogs.off())}{w}", a).fetchone()
     cov = (r["k"] / r["n"]) if r["n"] else 0
     known = r["ms"] / 1000
     return {"known_seconds": known, "coverage": cov, "est_seconds": (known / cov) if cov else None}
@@ -277,6 +280,14 @@ def entity_basics(c, kind, eid):
     return c.execute(f"SELECT COUNT(*) n, MIN(ts) f, MAX(ts) l FROM scrobbles WHERE {col} = ?", (eid,)).fetchone()
 
 
+def about(kind, eid):
+    """The About block's data: MusicBrainz, or Discogs only when MusicBrainz has nothing (never mixed)."""
+    m = mb.info(kind, eid)
+    d = None if m or discogs.off() else discogs.info(kind, eid)   # off: could not be kept current, so not shown
+    d, updating = discogs.fresh(kind, eid, d)   # older than the API terms allow: hidden and asked again
+    return {"mb": m, "discogs": d, "discogs_on": not discogs.off(), "discogs_updating": updating}
+
+
 def api_artist(eid):
     c = conn()
     a = c.execute("SELECT id, name FROM artists WHERE id = ?", (eid,)).fetchone()
@@ -295,7 +306,7 @@ def api_artist(eid):
                        (eid,)).fetchone()
     return {"id": a["id"], "name": a["name"], "total": r["n"], "first_ts": r["f"], "last_ts": r["l"],
             "rank": rank, "unique_tracks": ut, "unique_albums": ua, "top_tracks": tracks, "albums": albums,
-            "listened": listened(c, " WHERE s.artist_id = ?", [eid]), "mb": mb.info("artist", eid)}
+            "listened": listened(c, " WHERE s.artist_id = ?", [eid]), **about("artist", eid)}
 
 
 def api_album(eid):
@@ -311,7 +322,7 @@ def api_album(eid):
         "SELECT t.id, t.name, COUNT(*) c FROM scrobbles s JOIN tracks t ON t.id = s.track_id "
         "WHERE s.album_id = ? GROUP BY t.id ORDER BY c DESC, t.name", (eid,))]
     return {**dict(a), "total": r["n"], "first_ts": r["f"], "last_ts": r["l"], "rank": rank, "tracks": tracks,
-            "listened": listened(c, " WHERE s.album_id = ?", [eid]), "mb": mb.info("album", eid)}
+            "listened": listened(c, " WHERE s.album_id = ?", [eid]), **about("album", eid)}
 
 
 def api_track(eid):
@@ -514,6 +525,12 @@ def sources(kind, eid):
         out.append({"key": "img", "label": "Cover" if kind == "album" else "Image", "status": st,
                     "detail": "set by you" if st == "custom" else None,
                     "queued": 1 if (kind, eid) in _queued else None})
+        d = discogs.entry(kind, eid)
+        if e["status"] == "none" or d["status"] != "missing":   # the fallback: shown where MusicBrainz found nothing
+            out.append({"key": "discogs", "label": "Discogs",
+                        "status": "off" if discogs.off() and d["status"] == "missing" else d["status"],
+                        "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
+                        "detail": "linked by you" if d.get("pinned") else d.get("url")})
     else:
         # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
         # what the page waits for, so the page reloads with the cover once it arrives
@@ -548,6 +565,8 @@ def refresh(kind, eid, bulk=False):
         refresh_image(kind, eid)
     if kind == "track" and not ext.off():
         ext.request(eid)
+    if discogs.wanted(kind, eid):
+        discogs.request(kind, eid)
     return sources(kind, eid)
 
 
@@ -684,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/admin/duplicates":
                 res = admin.duplicates(c, flat.get("kind", "artist"))
             elif p == "/api/admin/mb-missing":
-                res = admin.mb_missing(c, flat)
+                res = {**admin.mb_missing(c, flat), "discogs": discogs.status()}
             elif p == "/api/admin/mb-lookup":
                 res = admin.relink_preview(c, _kind(flat.get("kind")), int(flat["id"]), flat.get("key"))
             elif p == "/api/admin/track-totals":
@@ -746,6 +765,15 @@ class Handler(BaseHTTPRequestHandler):
                                        "go": targets[0] if targets else None})
             if p == "/api/admin/mb-lookup":
                 return self.send_json({"key": admin.mb_lookup(_kind(body.get("kind")), body.get("url"))})
+            if p == "/api/admin/discogs-link":
+                kind = body.get("kind")
+                if kind not in discogs.KINDS:
+                    raise admin.Bad("kind must be artist or album")
+                try:
+                    discogs.link(kind, int(body["id"]), body.get("url"))
+                except ValueError as e:
+                    raise admin.Bad(str(e))
+                return self.send_json(sources(kind, int(body["id"])))
             if p == "/api/admin/undo":
                 if not edits.set_undone(int(body["id"]), bool(body.get("undone", True))):
                     return self.send_json({"error": "operation not found"}, 404)
@@ -840,6 +868,8 @@ def main():
         print("MusicBrainz lookups are off: set `contact` in data/config.json (see README).", flush=True)
     if ext.start():
         print("Deezer / iTunes: looking up albums for tracks scrobbled without one.", flush=True)
+    if discogs.start():
+        print("Discogs: looking up artists and albums MusicBrainz has no match for.", flush=True)
     if spotify.start():
         print(f"Spotify: polling every {spotify.POLL_SECONDS // 60} min while connected.", flush=True)
     threading.Thread(target=_worker, daemon=True).start()

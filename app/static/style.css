@@ -245,6 +245,13 @@ body.admin .adm-toggle { background: var(--accent); border-color: var(--accent);
 .src-p.ok b { color: #5fb37a; }
 .src-p.q { color: var(--accent); border-color: var(--accent); }
 .srcs button:disabled { opacity: .55; cursor: default; }
+.dg-prof { margin: 0 0 12px; font-size: 14px; line-height: 1.5; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.dg-src { margin: 12px 0 0; font-size: 12.5px; }
+.dg-src a { text-decoration: underline; text-underline-offset: 2px; }
+.mbm-row { grid-template-columns: minmax(0, 1fr) auto 80px; }
+a.src-p { cursor: pointer; text-decoration: none; }
+.links a.host { text-transform: none; }
+@media (max-width: 640px) { .mbm-row { grid-template-columns: minmax(0, 1fr) auto 56px; } .mbm-dg .src-p { display: inline-block; padding-block: 7px; } }
 .adm-bar button, .adm-bar .btn, .btn { padding: 6px 13px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); font-size: 13.5px; display: inline-block; }
 .adm-bar button:hover, .btn:hover { border-color: var(--accent); color: var(--text); }
 .btn.off { opacity: .35; pointer-events: none; }
