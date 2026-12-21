@@ -322,8 +322,16 @@ plain version comes first. Caps: `per_artist`, `per_seed`, `per_genre`.
 
 Network (`Net`): one lock, per-host gaps (Deezer 0.5 s, ListenBrainz 1 s), at most `MAX_REQUESTS` per build (the
 build stops early and says so; answers are cached so the next build goes further), 429 / 5xx and Deezer quota errors
-(codes 4, 700, which come with HTTP 200) back off with growing waits honouring `Retry-After`; a source that keeps
-failing is noted and the build goes on without it. `FOUNDFM_NO_DISCOVERY=1` turns these requests off.
+(codes 4, 700, which come with HTTP 200) back off with growing waits honouring `Retry-After` (5 tries per URL, 3
+when the network is down). A host that fails `NET_FAILS` (3) URLs in a row is left out for the rest of the build
+(`SourceDown`, one note) and the build goes on with the other source. `FOUNDFM_NO_DISCOVERY=1` turns these requests
+off.
+
+Spotify calls (`spotify.api_call`) wait 0.25 s apart, refresh the token once on 401, wait a short `Retry-After` and
+stop on a long one (`RateLimited`). A GET is tried 4 times on 5xx or no connection; a POST never twice, since it may
+have arrived (`NetworkError` / `SpotifyError`, shown as is). The builder stops searching after a rate limit or after
+`NET_FAILS` searches in a row that could not reach Spotify: the preview is still built, its tracks listed as not
+found.
 
 **Matching** (`find_track`): first the URIs Spotify already reported for played tracks (`spotify.db`), else
 `GET /search` with `artist:"…" track:"…"` (then the main artist of a "A feat. B" credit, then plain words). A hit needs

@@ -41,7 +41,7 @@ class FakeWeb:
 
     def __init__(self):
         self.artists, self.related, self.top, self.similar, self.tags = {}, {}, {}, {}, {}
-        self.calls, self.forced = [], []
+        self.calls, self.forced, self.always = [], [], None   # always = (host, answer): that host never recovers
 
     def artist(self, name, fans=5000, mbid=None, tags=(), top=None, related=()):
         i = len(self.artists) + 100
@@ -55,7 +55,12 @@ class FakeWeb:
     def __call__(self, url):
         self.calls.append(url)
         if self.forced:
-            return self.forced.pop(0)
+            x = self.forced.pop(0)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        if self.always and urllib.parse.urlparse(url).netloc == self.always[0]:
+            return self.always[1]
         u = urllib.parse.urlparse(url)
         q = dict(urllib.parse.parse_qsl(u.query))
         ok = lambda d: (200, {}, json.dumps(d).encode())  # noqa: E731
@@ -87,7 +92,7 @@ class FakeSpotify:
     """api.spotify.com: a catalog for search, a library, playlists (some not ours), create + replace items."""
 
     def __init__(self):
-        self.calls, self.forced = [], []
+        self.calls, self.forced, self.down = [], [], None   # down = an OSError raised for every call
         self.catalog, self.saved = [], []
         self.playlists = {"theirs": {"owner": "someone", "items": ["spotify:track:x1"]},
                           "mine-own": {"owner": "me", "items": ["spotify:track:lib1"]}}
@@ -106,7 +111,12 @@ class FakeSpotify:
     def __call__(self, method, url, data=None, headers=None):
         self.calls.append((method, url, data, dict(headers or {})))
         if self.forced:
-            return self.forced.pop(0)
+            x = self.forced.pop(0)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        if self.down:
+            raise self.down
         u = urllib.parse.urlparse(url)
         q = dict(urllib.parse.parse_qsl(u.query))
         ok = lambda d, s=200: (s, {}, json.dumps(d).encode())  # noqa: E731
@@ -589,6 +599,15 @@ class TestSave(Base):
             pl.save("nostalgia")
         self.assertEqual(sum(1 for m, u in self.sp.writes() if m == "POST"), 1)
 
+    def test_no_connection_on_post_is_one_post_and_an_error(self):
+        pl.build("nostalgia", rng=random.Random(1))
+        self.sp.forced = [(200, {}, b'{"id":"me"}'), urllib.error.URLError("network down")]
+        with self.assertRaises(spotify.NetworkError) as e:
+            pl.save("nostalgia")
+        self.assertIn("no connection", str(e.exception))
+        self.assertEqual(sum(1 for m, u in self.sp.writes() if m == "POST"), 1)       # never repeated
+        self.assertIsNone(pl._row(pl._db(), "nostalgia")["playlist_id"])
+
 
 # ---------------------------------------------------------------- scopes / reconnect
 class TestScopes(Base):
@@ -690,6 +709,35 @@ class TestPoliteness(Base):
         p = pl.build("nostalgia", rng=random.Random(1))
         self.assertEqual(len([u for m, u, *_ in self.sp.calls if "/search" in u]), 1)
         self.assertTrue(any("paused" in n for n in p["notes"]))
+
+    def test_no_connection_to_spotify_still_previews(self):
+        self.load(HIST)
+        self.connect()
+        self.sp.down = TimeoutError("timed out")
+        p = pl.build("nostalgia", rng=random.Random(1))
+        self.assertEqual(p["tracks"], [])
+        self.assertEqual({t["artist"] for t in p["unmatched"]}, {"Old Band", "Split Band"})   # shown as "not found"
+        self.assertTrue(any("cannot be reached" in n for n in p["notes"]))
+        searches = [u for m, u, *_ in self.sp.calls if "/search" in u]
+        self.assertEqual(len(searches), pl.NET_FAILS * 4)          # 4 tries per search, then searching stops
+        self.assertTrue({2, 4, 8} <= set(self.sleeps) and max(self.sleeps) <= 8)   # back-off between the tries
+        self.sp.down = urllib.error.URLError("network down")
+        with self.assertRaises(spotify.NetworkError):
+            spotify.api_call("GET", "/me")
+
+    def test_failing_source_is_left_out_of_the_build(self):
+        for i in range(30):
+            self.web.artist(f"New {i}", mbid=f"m-new{i}")
+        self.web.similar["m-seed"] = [(f"New {i}", f"m-new{i}", 1 - i / 40) for i in range(30)]
+        self.load(plays("Seed", "S", 30, T, mbid="m-seed"))
+        self.web.always = ("api.deezer.com", (503, {}, b""))
+        p = self.run_rules({"mode": "discover", "artists": ["Seed"], "hops": 2, "per_seed": 40, "min_fans": 0})
+        deezer = [u for u in self.web.calls if "api.deezer.com" in u]
+        self.assertLessEqual(len(deezer), pl.NET_FAILS * 5)        # 3 URLs x 5 tries, then Deezer is left out
+        self.assertLessEqual(sum(self.sleeps), 180)
+        self.assertEqual(p["tracks"], [])
+        self.assertTrue(any("left out of this build" in n for n in p["notes"]))
+        self.assertGreater(len([u for u in self.web.calls if "listenbrainz" in u]), 1)   # the other source still asked
 
     def test_spotify_off_means_no_calls(self):
         self.load(HIST)
