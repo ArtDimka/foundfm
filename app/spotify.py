@@ -33,7 +33,10 @@ import db as dbmod  # noqa: E402
 
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
-SCOPE = "user-read-recently-played"
+# scrobbling needs only the first; the playlist builder (app/playlists.py) needs the rest. A token from before the
+# playlist builder keeps scrobbling; the Playlists page asks to reconnect (missing_scopes).
+PLAYLIST_SCOPES = ("playlist-read-private", "playlist-modify-private", "playlist-modify-public", "user-library-read")
+SCOPE = " ".join(("user-read-recently-played",) + PLAYLIST_SCOPES)
 CLIENT_ID = config.CFG["spotify_client_id"]
 POLL_SECONDS = int(config.CFG["spotify_poll_minutes"] * 60)
 PAGE = 50              # the most recently-played returns per request
@@ -128,6 +131,15 @@ def connected():
     return _token_path().exists()
 
 
+def missing_scopes():
+    """Playlist scopes the stored token was not granted (a login from before the playlist builder) -> list."""
+    tok = _load_token()
+    if not tok:
+        return list(PLAYLIST_SCOPES)
+    have = set((tok.get("scope") or "").split())
+    return [s for s in PLAYLIST_SCOPES if s not in have]
+
+
 # ---------------------------------------------------------------- HTTP (the only door to Spotify)
 def _http(method, url, data=None, headers=None):
     """-> (status, headers, body bytes). HTTP errors are returned, not raised; network errors raise."""
@@ -185,7 +197,8 @@ def _token_request(form):
 def _store(d, old=None):
     tok = {"access_token": d["access_token"], "token_type": d.get("token_type", "Bearer"),
            "refresh_token": d.get("refresh_token") or (old or {}).get("refresh_token"),
-           "scope": d.get("scope", SCOPE), "expires_at": int(time.time()) + int(d.get("expires_in", 3600))}
+           # a refresh may leave `scope` out: the grant is still the old one, never assume the new scopes
+           "scope": d.get("scope") or (old or {}).get("scope") or ("" if old else SCOPE), "expires_at": int(time.time()) + int(d.get("expires_in", 3600))}
     _save_token(tok)
     return tok
 
@@ -260,6 +273,58 @@ def api_get(path, params=None):
         if s != 200:
             raise SpotifyError(f"Spotify API {path}: HTTP {s} {(_json(body).get('error') or {}).get('message', '')}".strip())
         return _json(body)
+
+
+# the playlist builder's door: paced, retries a short 429 / a 5xx on reads, and after a long 429 refuses every
+# call until Spotify's deadline (long penalties are app-wide). The poller keeps api_get and its own back-off.
+CALL_GAP = 0.25        # seconds between request starts
+SHORT_WAIT = 10        # a Retry-After up to this is waited out; a longer one stops the build
+_call_last = [0.0]
+_blocked_until = [0.0]
+_sleep = time.sleep
+
+
+def api_call(method, path, params=None, body=None):
+    """One Web API call -> parsed JSON ({} for an empty answer). `path` is "/me/..." or a full `next` URL."""
+    if off():
+        raise SpotifyError("Spotify is switched off on this instance (FOUNDFM_NO_SPOTIFY)")
+    url = path if path.startswith(API) else f"{API}{path}"
+    url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params) if params else ""
+    name = urllib.parse.urlparse(url).path.replace("/v1", "", 1)
+    data = json.dumps(body).encode() if body is not None else None
+    delay, refreshed = 2, False
+    for attempt in range(4):
+        wait = _blocked_until[0] - time.time()
+        if wait > 0:
+            raise RateLimited(int(wait) + 1)
+        gap = _call_last[0] + CALL_GAP - time.monotonic()
+        if gap > 0:
+            _sleep(gap)
+        _call_last[0] = time.monotonic()
+        h = {"Authorization": f"Bearer {_access_token()}", "Accept": "application/json"}
+        if data is not None:
+            h["Content-Type"] = "application/json"
+        s, hd, raw = _http(method, url, data, h)
+        if s == 401 and not refreshed:
+            refresh()
+            refreshed = True
+            continue
+        if s == 429:
+            ra = _retry_after(hd)
+            if ra > SHORT_WAIT or attempt == 3:
+                _blocked_until[0] = time.time() + ra
+                raise RateLimited(ra)
+            _sleep(ra)
+            continue
+        if s >= 500 and method == "GET" and attempt < 3:  # never repeat a POST: it could create a second playlist
+            _sleep(delay)
+            delay *= 2
+            continue
+        if s not in (200, 201):
+            msg = (_json(raw).get("error") or {}) if isinstance(_json(raw).get("error"), dict) else {}
+            raise SpotifyError(f"Spotify API {method} {name}: HTTP {s} {msg.get('message', '')}".strip())
+        return _json(raw)
+    raise SpotifyError(f"Spotify API {method} {name}: no answer after retries")
 
 
 # ---------------------------------------------------------------- plays
@@ -517,6 +582,7 @@ def status():
     num = lambda k: int(st[k]) if st.get(k) else None  # noqa: E731
     return {"enabled": not off(), "configured": bool(CLIENT_ID), "connected": connected(),
             "redirect_uri": redirect_uri(), "poll_minutes": POLL_SECONDS / 60, "running": STATE["running"],
+            "scopes_missing": missing_scopes() if connected() else [],
             "next_poll": STATE["next_poll"], "last_poll": num("last_poll"), "last_added": num("last_added"),
             "last_error": st.get("last_error"),
             "plays": {"live": by.get(("live", 1), 0), "import": by.get(("import", 1), 0),
