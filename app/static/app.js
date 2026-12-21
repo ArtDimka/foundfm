@@ -467,8 +467,8 @@ async function pEntity(kind, id, token) {
   if (e.discogs_updating) pollDiscogs(kind, id, token);
   return `<div class="ent">${art(kind, e.id, e.name, 'sq', 200)}<div class="meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : ''}</div></div>
     ${sec('Listening history', `<div class="chart">${barChart(tl.items, { unit: 'month' })}</div>`)}
-    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}
     ${body}
+    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}
     ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
 }
 
@@ -494,7 +494,7 @@ function albumTracks() {
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
   const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
   const dgNote = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>`
-    : !e.mb?.tracklist && !e.discogs?.tracklist?.length && e.deezer?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths from <a href="${esc(e.deezer.link)}" target="_blank" rel="noopener">Deezer</a>.</p>` : '';
+ : '';
   return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div>${dgNote}</section>`;
 }
 document.addEventListener('click', e => {

@@ -329,14 +329,39 @@ function entityBar(kind, e) {
 const SRC_MARK = { ok: '✓', custom: '✓', none: '✗', ambiguous: '?', missing: '…', off: '–' };
 const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', ambiguous: 'several candidates, none picked (link one by hand)', missing: 'not looked up yet', off: 'switched off' };
 let srcTimer = null;
+// one pill per source; the About chain (MusicBrainz › Discogs › Deezer) is joined by arrows, the source the page
+// shows is highlighted, fallbacks MusicBrainz makes unnecessary are dimmed, and a line under it says what is going on
+function srcPill(s) {
+  const run = s.queued === 0, wait = s.queued > 0, idle = s.chain && s.needed === false && !run && !wait;
+  const q = run ? 'looking up now' : wait ? `waiting in its queue (#${s.queued})` : '';
+  const word = idle ? 'not needed, MusicBrainz has it' : SRC_WORD[s.status] || s.status;
+  const tip = [s.label + ': ' + word, s.when && `checked ${s.when}`, s.detail, q, s.shown && 'shown on this page'].filter(Boolean).join(' · ');
+  const cls = run ? 'run' : wait ? 'q' : idle ? 'idle' : s.status === 'ok' || s.status === 'custom' ? 'ok' : 'no';
+  // drawn marks (not font glyphs, whose ink sits at a different height in every font)
+  const icon = run ? 'spin' : wait ? 'num' : idle ? 'dash' : { ok: 'ok', custom: 'ok', none: 'no', missing: 'dots', off: 'dash' }[s.status] || 'qm';
+  const mark = wait ? `#${s.queued}` : icon === 'qm' ? '?' : '';
+  return `<span class="src-p ${cls}${s.shown ? ' shown' : ''}" title="${esc(tip)}">${esc(s.label)}<b class="mk ${icon}" aria-label="${esc(word)}">${mark}</b></span>`;
+}
+function srcStatus(d) {
+  const ch = d.sources.filter(s => s.chain);
+  if (!ch.length) return '';
+  const act = ch.filter(s => s.queued != null);
+  const names = a => a.map(s => s.label).join(' and ');
+  let t;
+  if (act.length) {
+    const now = act.filter(s => s.queued === 0), wait = act.filter(s => s.queued > 0);
+    const mbNone = ch[0].status === 'none' && ch[0].queued == null;
+    t = (mbNone ? 'MusicBrainz has nothing → ' : '') + [now.length && `asking ${names(now)} now`, wait.length && `${names(wait)} next in line`].filter(Boolean).join(', ') + '…';
+  } else {
+    const sh = ch.find(s => s.shown);
+    t = sh ? `About shows ${sh.label}${sh.key === 'mb' ? '' : ' (MusicBrainz has nothing)'}` : 'No source has this one';
+  }
+  return `<div class="src-st${act.length ? ' on' : ''}">${esc(t)}</div>`;
+}
 function srcPills(d, kind, id) {
-  const pills = d.sources.map(s => {
-    const q = s.queued == null ? '' : s.queued === 0 ? 'looking up now' : `queued (#${s.queued})`;
-    const tip = [s.label + ': ' + (SRC_WORD[s.status] || s.status), s.when && `checked ${s.when}`, s.detail, q].filter(Boolean).join(' · ');
-    const cls = q ? 'q' : s.status === 'ok' || s.status === 'custom' ? 'ok' : 'no';
-    return `<span class="src-p ${cls}" title="${esc(tip)}">${esc(s.label)} <b>${q ? '↻' : SRC_MARK[s.status] || '?'}</b></span>`;
-  }).join('');
-  return `${pills}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Look this ${kind} up again in every source, ahead of the background queue (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>`;
+  const ch = d.sources.filter(s => s.chain), rest = d.sources.filter(s => !s.chain);
+  const chain = ch.length ? `<span class="src-ch">${ch.map(srcPill).join('<i class="src-ar" aria-hidden="true">›</i>')}</span>` : '';
+  return `${chain}${rest.map(srcPill).join('')}<button data-ad="refresh" data-kind="${kind}" data-id="${id}" ${d.busy ? 'disabled' : ''} title="Look this ${kind} up again: MusicBrainz first, Discogs and Deezer where MusicBrainz has nothing (rate limits stay)">${d.busy ? 'Refreshing…' : 'Refresh data'}</button>${srcStatus(d)}`;
 }
 async function loadSources(el, wasBusy = false) {
   const { kind, id } = el.dataset;
@@ -350,7 +375,7 @@ async function loadSources(el, wasBusy = false) {
   }
   el.innerHTML = srcPills(d, kind, id);
   clearTimeout(srcTimer);
-  if (d.busy) srcTimer = setTimeout(() => loadSources(el, true), 3000);
+  if (d.busy) srcTimer = setTimeout(() => loadSources(el, true), 2000);
 }
 const rowTool = it => isOn() ? `<button class="x" data-ad="hide" data-t="${it.track_id}" data-ts="${it.ts}" data-label="${esc(it.track)} — ${esc(it.artist)}" title="Delete this scrobble" aria-label="Delete this scrobble">×</button>` : '';
 
@@ -607,6 +632,9 @@ document.addEventListener('change', e => {
   }
 });
 document.addEventListener('keydown', e => {
+  if (e.target.id === 'compq' && e.key === 'Enter') {
+    location.hash = e.target.dataset.base + (e.target.value.trim() ? `&q=${encodeURIComponent(e.target.value.trim())}` : '');
+  }
   if (e.target.id === 'naq' && e.key === 'Enter') {
     const base = e.target.dataset.base.replace(/&only=1/, '');
     location.hash = base + ($('#naonly').checked ? '&only=1' : '') + (e.target.value.trim() ? `&q=${encodeURIComponent(e.target.value.trim())}` : '');

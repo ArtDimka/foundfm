@@ -508,17 +508,21 @@ def sources(kind, eid):
         out.append({"key": "img", "label": "Cover" if kind == "album" else "Image", "status": st,
                     "detail": "set by you" if st == "custom" else None,
                     "queued": 1 if (kind, eid) in _queued else None})
-        d = discogs.entry(kind, eid)
-        if e["status"] == "none" or d["status"] != "missing":   # the fallback: shown where MusicBrainz found nothing
-            out.append({"key": "discogs", "label": "Discogs",
-                        "status": "off" if discogs.off() and d["status"] == "missing" else d["status"],
-                        "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
-                        "detail": "linked by you" if d.get("pinned") else d.get("url")})
-        z = deezer.entry(kind, eid)
-        if e["status"] == "none" or z["status"] != "missing":   # the last fallback
-            out.append({"key": "deezer", "label": "Deezer",
-                        "status": "off" if deezer.off() and z["status"] == "missing" else z["status"],
-                        "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid), "detail": z.get("url")})
+        # the About chain, in order: MusicBrainz, else Discogs, else Deezer. `shown` marks the one the page shows;
+        # the fallbacks are `needed` only while MusicBrainz has nothing
+        d, z = discogs.entry(kind, eid), deezer.entry(kind, eid)
+        need = e["status"] != "ok"
+        dg_status = "off" if discogs.off() else d["status"]
+        dz_status = "off" if deezer.off() else z["status"]
+        shown = "mb" if e["status"] == "ok" else "discogs" if dg_status == "ok" else "deezer" if dz_status == "ok" else None
+        out[0].update(chain=True, shown=shown == "mb")
+        out.append({"key": "discogs", "label": "Discogs", "status": dg_status, "chain": True, "needed": need,
+                    "shown": shown == "discogs", "when": _when(d.get("checked_at")), "queued": discogs.queued(kind, eid),
+                    "detail": "linked by you" if d.get("pinned") else d.get("url")})
+        out.append({"key": "deezer", "label": "Deezer", "status": dz_status, "chain": True, "needed": need,
+                    "shown": shown == "deezer", "when": _when(z.get("checked_at")), "queued": deezer.queued(kind, eid),
+                    "detail": z.get("url")})
+        out.append(out.pop(1))   # the image after the chain
     else:
         # the cover a track shows is the one of its top album (the artist's image when that has none): it is part of
         # what the page waits for, so the page reloads with the cover once it arrives
@@ -547,17 +551,43 @@ def refresh(kind, eid, bulk=False):
         if not mb.STATE.get("enabled_worker"):
             raise admin.Bad("MusicBrainz lookups are off")
         return {"queued": mb.request(kind, eid, bulk=True)}
-    if mb.STATE.get("enabled_worker"):
+    mb_on = bool(mb.STATE.get("enabled_worker"))
+    if mb_on:
         mb.request(kind, eid)       # the image follows once MusicBrainz is stored (AFTER_REFRESH)
     else:
         refresh_image(kind, eid)
     if kind == "track" and not ext.off():
         ext.request(eid)
-    if discogs.wanted(kind, eid):
-        discogs.request(kind, eid)
-    if deezer.wanted(kind, eid):
-        deezer.request(kind, eid)
+    if kind in ("artist", "album"):
+        if mb.entry(kind, eid)["status"] != "ok":
+            _ask_fallbacks(kind, eid)   # MusicBrainz has nothing yet: all three are asked at once
+        else:
+            if mb_on:
+                _deferred.add((kind, eid))  # asked only if MusicBrainz now finds nothing (_after_mb)
+            if discogs.wanted(kind, eid):   # a pasted Discogs link is kept current anyway
+                discogs.request(kind, eid)
     return sources(kind, eid)
+
+
+_deferred = set()
+
+
+def _ask_fallbacks(kind, eid):
+    if not discogs.off():
+        discogs.request(kind, eid)
+    deezer.request(kind, eid)
+
+
+def _after_mb(kind, eid):
+    """A refreshed MusicBrainz answer is stored: when it is empty, the fallbacks are asked next. Runs before the
+    entry leaves the MusicBrainz queue, so the page never sees a moment with nothing queued."""
+    if (kind, eid) in _deferred:
+        _deferred.discard((kind, eid))
+        if mb.entry(kind, eid)["status"] != "ok":
+            _ask_fallbacks(kind, eid)
+
+
+mb.AFTER_REFRESH.append(_after_mb)
 
 
 def _img_status(kind, eid):

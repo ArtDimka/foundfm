@@ -120,7 +120,7 @@ answer into a `relink_*` op (`admin._relink_op`), so the client never sends name
 are queued for a normal MusicBrainz refresh (about, genres, lengths, cover) and the response carries `go`, the new
 entity the UI navigates to.
 
-`GET sources?kind=&id=` lists per source (`mb`, `img` for artists / albums plus `discogs` and `deezer` where MusicBrainz found nothing, `deezer` and `itunes` for tracks) a status
+`GET sources?kind=&id=` lists per source (`mb`, `discogs`, `deezer` and `img` for artists / albums, the first three with `chain: true`, `shown` for the one About uses and `needed: false` on the fallbacks while MusicBrainz has the entry; `mb`, `img`, `deezer` and `itunes` for tracks) a status
 (`ok`, `none` = asked and nothing found, `missing` = not asked yet, `custom` image, `off`), the check date, a detail
 (MBID, found album) and `queued` (null, 0 = being looked up now, n = place in the queue). `POST refresh {kind, id}`
 puts the entity at the end of the *refresh* queue of each worker: `mb.request` (cache ignored; the image is fetched

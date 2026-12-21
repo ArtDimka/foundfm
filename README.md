@@ -76,11 +76,16 @@ finds *Море* and `зеленый` finds *Зелёный*.
 Press **✎ Edit** in the header. Edit buttons appear on artist, album and track pages, a delete cross on every
 scrobble row, and three extra pages.
 
-Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track:
-MusicBrainz plus the image for artists and albums (and Discogs / Deezer where MusicBrainz found nothing), MusicBrainz, Deezer and iTunes for tracks. ✓ found, ✗ looked up
-and nothing found, … not looked up yet; hover for the date and what was found. **Refresh data** looks the page up
-again in every source, as the next job of each background queue (so the MusicBrainz limit of one request a second
-holds; expect anything from a few seconds to a minute when MusicBrainz is busy), then reloads the page. A refreshed
+Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track. For
+artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image: the source the
+page shows is outlined in green, Discogs and Deezer are dimmed while MusicBrainz has the entry, and a line below says
+which source *About* shows. Tracks show MusicBrainz, the cover, Deezer and iTunes. ✓ found, ✗ looked up and nothing
+found, … not looked up yet, – not needed or off; hover for the date and what was found. **Refresh data** looks the
+page up again: when MusicBrainz has nothing, MusicBrainz, Discogs and Deezer are asked at once; when it has the entry,
+only MusicBrainz, and Discogs and Deezer follow only if its new answer is empty. Each request is the next job of its
+source's queue (so the MusicBrainz limit of one request a second holds; expect anything from a few seconds to a
+minute when MusicBrainz is busy). While it runs, a spinner marks the source being asked, `#n` its place in the queue,
+and the line below says what is happening; the page reloads when all are done. A refreshed
 image replaces the cached one only when one is found; an image you set yourself is never touched.
 
 The extra pages:

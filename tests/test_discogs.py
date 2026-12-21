@@ -181,8 +181,33 @@ class FallbackOnly(DiscogsBase):
             server.refresh("album", al["Greatest Hits"])
             self.assertEqual(list(discogs._prio), [])
             server.refresh("album", al["Awake"])
+        import deezer
+        deezer._prio.clear()   # the refresh asked Deezer too; module state must not leak into other tests
         self.assertEqual(list(discogs._prio), [("album", al["Awake"])])
         self.assertEqual(discogs.queued("album", al["Awake"]), 1)
+
+    def test_refresh_chain_fallbacks_follow_an_empty_musicbrainz_answer(self):
+        import deezer
+        self.build()
+        al = self.ids("albums")
+        self.store_mb("album", al["Greatest Hits"], {"title": "Greatest Hits"})
+        deezer._prio.clear()
+        self.addCleanup(deezer._prio.clear)
+        asked = []
+        with mock.patch.object(mb, "STATE", {**mb.STATE, "enabled_worker": True}), \
+                mock.patch.object(mb, "request", lambda k, i, bulk=False: asked.append((k, i))):
+            server.refresh("album", al["Greatest Hits"])
+            self.assertEqual((asked, list(discogs._prio), list(deezer._prio)), ([("album", al["Greatest Hits"])], [], []))
+            src = server.sources("album", al["Greatest Hits"])["sources"]
+            self.assertEqual([(s["key"], s.get("shown"), s.get("needed")) for s in src if s.get("chain")],
+                             [("mb", True, None), ("discogs", False, False), ("deezer", False, False)])
+            self.mb_none("album", al["Greatest Hits"])           # the refreshed answer is empty
+            server._after_mb("album", al["Greatest Hits"])
+            self.assertEqual(list(discogs._prio), [("album", al["Greatest Hits"])])
+            self.assertEqual(list(deezer._prio), [("album", al["Greatest Hits"])])
+            discogs._prio.clear(); deezer._prio.clear()
+            server.refresh("album", al["Awake"])                 # never found: every source at once
+            self.assertEqual((list(discogs._prio), list(deezer._prio)), ([("album", al["Awake"])], [("album", al["Awake"])]))
 
 
 class Matching(DiscogsBase):
