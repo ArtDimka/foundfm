@@ -587,7 +587,7 @@ document.addEventListener('keydown', e => {
 });
 
 window.FFM_ADMIN = {
-  on: isOn, entityBar, rowTool, pick,
+  on: isOn, entityBar, rowTool, pick, post, toast, busy, modal,
   afterRender() { apply(); delBar(); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
 };
 window.FFM_PAGES = {
