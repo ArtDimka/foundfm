@@ -926,6 +926,9 @@ def build(name, rng=None, step=None):
         r = b["rules"]
         if not dbmod.DB_PATH.exists():
             raise Bad("no library yet")
+        if not dbmod.MB_DB.exists():   # the server creates it at start; the command line may come first
+            import mb
+            mb.init_db()
         can_search, can_save, why = spotify_ready()
         out = {"name": name, "title": b["title"], "rules": r, "tracks": [], "unmatched": [], "notes": [],
                "stats": {}, "spotify": can_search, "spotify_library": can_save}
