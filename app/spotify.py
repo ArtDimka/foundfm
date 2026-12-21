@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import db as dbmod  # noqa: E402
+import spotify_guard  # noqa: E402
 
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
@@ -264,28 +265,91 @@ def _access_token():
 
 
 def api_get(path, params=None):
-    """GET from the Web API; refreshes the token once on 401, raises RateLimited on 429."""
+    """GET from the Web API (the scrobble poller); refreshes the token once on 401, raises RateLimited on 429.
+    Goes through the guard without a budget: it is refused only while its own family is blocked, so a search or
+    playlist block never stops scrobbling."""
     url = f"{API}{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    fam = spotify_guard.family(url)
     for attempt in (1, 2):
+        _gate(fam, budget=False)
         s, h, body = _http("GET", url, headers={"Authorization": f"Bearer {_access_token()}",
                                                 "Accept": "application/json"})
         if s == 401 and attempt == 1:
             refresh()
             continue
         if s == 429:
-            raise RateLimited(_retry_after(h))
+            ra = _retry_after(h)
+            if ra > spotify_guard.LONG_BLOCK or _reason(body) == "QUOTA_EXCEEDED":
+                guard().on_429(fam, ra, _reason(body))   # a day-long block: remembered across restarts
+            raise RateLimited(ra)
         if s != 200:
             raise SpotifyError(f"Spotify API {path}: HTTP {s} {(_json(body).get('error') or {}).get('message', '')}".strip())
         return _json(body)
 
 
 # the playlist builder's door: paced, retries a short 429 / a 5xx on reads, and after a long 429 refuses every
-# call until Spotify's deadline (long penalties are app-wide). The poller keeps api_get and its own back-off.
+# call to that endpoint family until Spotify's deadline. The block, the pacing window and the daily budget live in
+# data/spotify_guard.db, so they hold across restarts and for every process using this data folder (server, CLI
+# builds, a second instance on a copy is NOT covered: give it FOUNDFM_NO_SPOTIFY=1).
 CALL_GAP = 0.25        # seconds between request starts
 SHORT_WAIT = 10        # a Retry-After up to this is waited out; a longer one stops the build
+PER_WINDOW = 20        # requests in any WINDOW seconds, all processes together (Spotify counts a rolling 30 s)
+WINDOW = 30
+# requests per 24 h, all processes; the scrobble poller is not counted. Spotify's Development Mode quota is per
+# developer account and shared with other apps of the same account (2026-12-21: ~1,500 requests in one day from
+# two apps ended in a ~24 h block on search and playlists).
+DAILY_TOTAL = 400
+DAILY_FAMILY = {"search": 200}
+GUARD_FILE = "spotify_guard.db"
 _call_last = [0.0]
 _blocked_until = [0.0]
 _sleep = time.sleep
+
+
+class BudgetExhausted(RateLimited):
+    """The daily request budget of this data folder is used up; nothing was sent."""
+
+    def __init__(self, msg, free_at):
+        SpotifyError.__init__(self, msg)
+        self.retry_after = max(int(free_at - time.time()) + 1, 1)
+
+
+class SearchCapReached(RateLimited):
+    """A build sent its maximum of search requests (playlists.MAX_SEARCHES); the rest comes from the cache."""
+
+    def __init__(self, cap):
+        SpotifyError.__init__(self, f"this build reached its limit of {cap} Spotify searches, the rest comes from "
+                                    "the cache (build again later for more)")
+        self.retry_after = 0
+
+
+def guard():
+    return spotify_guard.Guard(dbmod.DATA / GUARD_FILE, window=WINDOW, per_window=PER_WINDOW, min_gap=0,
+                               daily_total=DAILY_TOTAL, daily_family=DAILY_FAMILY, max_wait=SHORT_WAIT,
+                               sleep=lambda s: _sleep(s), label=f"foundfm:{os.getpid()}")
+
+
+def _gate(fam, budget=True):
+    """Ask the guard for a slot (sleeps for pacing); a blocked or over-budget family raises without a request."""
+    try:
+        guard().acquire(fam, budget=budget)
+    except spotify_guard.Blocked as e:
+        raise RateLimited(max(int(e.until - time.time()) + 1, 1)) from None
+    except spotify_guard.BudgetExhausted as e:
+        raise BudgetExhausted(f"Spotify daily budget of this FoundFM reached, no request sent: {e}", e.until) from None
+
+
+def _reason(body):
+    err = _json(body).get("error")
+    return err.get("reason") if isinstance(err, dict) else _json(body).get("reason")
+
+
+def guard_status():
+    """Requests in the last 30 s / 24 h, budgets and blocked endpoint families (for the UI and `status`)."""
+    try:
+        return guard().usage()
+    except sqlite3.Error as e:
+        return {"error": str(e)}
 
 
 def api_call(method, path, params=None, body=None):
@@ -295,6 +359,7 @@ def api_call(method, path, params=None, body=None):
     url = path if path.startswith(API) else f"{API}{path}"
     url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params) if params else ""
     name = urllib.parse.urlparse(url).path.replace("/v1", "", 1)
+    fam = spotify_guard.family(url)
     data = json.dumps(body).encode() if body is not None else None
     delay, refreshed = 2, False
     for attempt in range(4):
@@ -304,6 +369,7 @@ def api_call(method, path, params=None, body=None):
         gap = _call_last[0] + CALL_GAP - time.monotonic()
         if gap > 0:
             _sleep(gap)
+        _gate(fam)     # shared window, daily budget, persisted blocks (raises before sending)
         _call_last[0] = time.monotonic()
         try:
             h = {"Authorization": f"Bearer {_access_token()}", "Accept": "application/json"}
@@ -322,8 +388,10 @@ def api_call(method, path, params=None, body=None):
             continue
         if s == 429:
             ra = _retry_after(hd)
-            if ra > SHORT_WAIT or attempt == 3:
-                _blocked_until[0] = time.time() + ra
+            if ra > SHORT_WAIT or attempt == 3 or _reason(raw) == "QUOTA_EXCEEDED":
+                # a long block: stored for every process and restart, only for this endpoint family (search and
+                # playlists are blocked separately; the scrobble poller goes on)
+                guard().on_429(fam, ra, _reason(raw))
                 raise RateLimited(ra)
             _sleep(ra)
             continue
