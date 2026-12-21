@@ -1,5 +1,5 @@
 """End-to-end check of the admin API against a throwaway instance (never the live one):
-  start: FOUNDFM_DATA=<copy of data/foundfm.db + ids.db + edits.db + spotify.db> FOUNDFM_PORT=8791 FOUNDFM_NO_MB=1 FOUNDFM_NO_SPOTIFY=1 FOUNDFM_NO_EXT=1 python3 app/server.py
+  start: FOUNDFM_DATA=<copy of data/foundfm.db + ids.db + edits.db + spotify.db> FOUNDFM_PORT=8791 FOUNDFM_NO_MB=1 FOUNDFM_NO_SPOTIFY=1 FOUNDFM_NO_EXT=1 FOUNDFM_NO_DISCOGS=1 python3 app/server.py
   run:   python3 -I -X utf8 tests/e2e_admin.py
 FOUNDFM_NO_MB is mandatory: a second instance must never add another MusicBrainz caller (max 1 req/s).
 FOUNDFM_NO_SPOTIFY keeps a copied Spotify login from polling (and rotating the live instance's tokens)."""
@@ -95,6 +95,14 @@ s, b = req("GET", f"/img/album/{al['id']}"); ok(s == 200 and b == png, "custom i
 s, r = req("POST", f"/api/admin/image?kind=album&id={al['id']}", raw=b"not an image", token=tok, ctype="image/png"); ok(s == 400, f"non-image rejected ({r})")
 s, r = req("POST", "/api/admin/image-reset", {"kind": "album", "id": al["id"]}, tok); ok(s == 200, "image reset")
 s, b = req("GET", f"/img/album/{al['id']}"); ok(b != png, "custom image gone after reset")
+
+# --- Discogs link (the throwaway instance runs with FOUNDFM_NO_DISCOGS=1: refused, nothing sent)
+s, r = req("POST", "/api/admin/discogs-link", {"kind": "album", "id": al["id"], "url": "https://www.discogs.com/master/1"})
+ok(s == 403, f"discogs-link without token rejected ({s})")
+s, r = req("POST", "/api/admin/discogs-link", {"kind": "album", "id": al["id"], "url": "https://www.discogs.com/master/1"}, tok)
+ok(s == 400 and "off" in str(r), f"discogs-link refused while Discogs is off ({s} {r})")
+s, r = req("GET", "/api/admin/mb-missing?kind=album")
+ok(s == 200 and r["discogs"]["enabled"] is False, "mb-missing reports Discogs off")
 
 h = req("GET", "/api/admin/history")[1]["items"]
 print("history:", len(h), "ops;", [(x["id"], x["undone"], x["status"]) for x in h[:4]])
