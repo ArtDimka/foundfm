@@ -361,6 +361,22 @@ class StoreAndShow(DiscogsBase):
                           ["https://artista.example"]))
         self.assertNotIn("i.discogs.com", json.dumps(i))   # images are restricted data: not kept
 
+    def test_profile_without_discogs_markup(self):
+        raw = "[a=Helmut Sommer (3)] and [l=Label X] on [url=https://x.example]this site[/url], see [r=123]. [b]Bold[/b] [a456]"
+        self.assertEqual(discogs.unmark(raw), "Helmut Sommer and Label X on this site, see . Bold")
+        both = {**ARTIST, "profile": "Plays with [a=Helmut Sommer (3)].", "profile_plaintext": "Plays with Helmut Sommer."}
+        self.assertEqual(discogs._artist_data(both)["profile"], "Plays with Helmut Sommer.")
+        only = {**ARTIST, "profile": "Plays with [a=Helmut Sommer (3)] on [l=Label X]."}   # no _plaintext: cleaned
+        self.assertEqual(discogs._artist_data(only)["profile"], "Plays with Helmut Sommer on Label X.")
+        self.build()
+        ar = self.ids("artists")["Artist A"]
+        self.mb_none("artist", ar)
+        self.fake({**self.routes(), "/artists/11": both})
+        discogs.lookup(self.out(), "artist", ar)
+        about = json.dumps(server.about("artist", ar))
+        self.assertIn("Plays with Helmut Sommer.", about)
+        self.assertNotRegex(about, r"\[(a|l|r|m|url)[=\d]")
+
     def test_musicbrainz_is_never_overwritten(self):
         self.build()
         tr, al = self.ids("tracks"), self.ids("albums")["Awake"]
@@ -399,17 +415,37 @@ class StoreAndShow(DiscogsBase):
         self.assertEqual(discogs.info("artist", ar)["realname"], "Anna B")   # the kept match is current again
         self.assertEqual([urllib.parse.urlsplit(r.full_url).path for r in f.reqs], ["/database/search", "/artists/11"])
 
-    def test_older_than_six_hours_is_asked_again_when_shown(self):
+    def test_older_than_six_hours_is_hidden_and_asked_again(self):
         self.build()
         al = self.ids("albums")["Awake"]
         self.mb_none("album", al)
         self.fake(self.routes())
-        discogs.lookup(self.out(), "album", al)   # checked_at = fake now
-        server.about("album", al)
+        out = self.out()
+        discogs.lookup(out, "album", al)   # checked_at = fake now
+        a = server.about("album", al)
+        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
         self.assertEqual(list(discogs._prio), [])
         self.clock.time = lambda: 1_700_000_000 + discogs.FRESH + 1
-        server.about("album", al)
+        page = server.api_album(al)   # the album page: neither About nor the tracklist may show the old answer
+        self.assertIsNone(page["discogs"])
+        self.assertTrue(page["discogs_updating"])
+        self.assertNotIn("Monster", json.dumps(page))   # a Discogs-only track title
         self.assertEqual(list(discogs._prio), [("album", al)])
+        server.about("album", al)   # asked once, not queued twice
+        self.assertEqual(list(discogs._prio), [("album", al)])
+        discogs._drain(out)   # the new answer is in: shown again
+        a = server.about("album", al)
+        self.assertEqual((a["discogs"]["title"], a["discogs_updating"]), ("Awake", False))
+
+    def test_discogs_lengths_count_only_while_it_is_on(self):
+        self.build()
+        al = self.ids("albums")["Awake"]
+        self.mb_none("album", al)
+        self.fake(self.routes())
+        discogs.lookup(self.out(), "album", al)
+        self.assertGreater(server.api_album(al)["listened"]["known_seconds"], 0)
+        discogs.TOKEN = ""   # token removed: Discogs' lengths are no longer used
+        self.assertEqual(server.api_album(al)["listened"]["known_seconds"], 0)
 
     def test_prune_drops_answers_musicbrainz_made_unnecessary(self):
         self.build()
