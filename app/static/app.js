@@ -236,15 +236,34 @@ function dur(L) {   // L = {est_seconds, coverage}
   const h = L.est_seconds / 3600;
   const v = h >= 100 ? fmt(Math.round(h)) + ' h' : h >= 1 ? h.toFixed(1) + ' h' : Math.round(L.est_seconds / 60) + ' min';
   const pct = Math.round(L.coverage * 100);
-  return [(pct < 100 ? '≈ ' : '') + v, `Based on ${pct}% of scrobbles with a known track length (MusicBrainz)${pct < 100 ? '; the rest is extrapolated' : ''}`];
+  return [(pct < 100 ? '≈ ' : '') + v, `Based on ${pct}% of scrobbles with a known track length (MusicBrainz, Discogs where it has none)${pct < 100 ? '; the rest is extrapolated' : ''}`];
 }
 const timeTile = L => { const [v, t] = dur(L); return tile(v, 'Time listened', t); };
 
 const MBF = (k, v) => v ? `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>` : '';
 const chips = (arr, cls = '') => arr && arr.length ? `<div class="chips ${cls}">${arr.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : '';
 function mmss(ms) { if (!ms) return ''; const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
-function aboutBlock(kind, m) {
-  if (!m) return sec('About', '<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.</div>');
+// Discogs: the fallback for artists / albums MusicBrainz has no match for (shown only then, labelled as such)
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'Link'; } };
+function discogsAbout(kind, d) {
+  let kv;
+  if (kind === 'artist') {
+    kv = MBF('Real name', d.realname) + MBF('Also known as', (d.aliases || []).join(', ')) + MBF('Members', (d.members || []).join(', '))
+      + MBF('Member of', (d.groups || []).join(', '));
+  } else {
+    kv = MBF('Released', d.released || d.year) + MBF('Country', d.country) + MBF('Label', (d.labels || []).map(l => l.name + (l.catno && l.catno !== 'none' ? ` (${l.catno})` : '')).join(', '))
+      + MBF('Format', (d.formats || []).join('; ')) + MBF('Tracks', d.tracklist?.length) + MBF('Barcode', d.barcode);
+  }
+  const links = (d.links || []).map(u => `<a class="host" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(host(u))}</a>`).join('');
+  const what = { artist: 'artist', master: 'master release', release: 'release' }[d.type];
+  return sec('About', `<div class="about">${chips(d.genres, 'g')}${chips(d.styles, 't')}${d.profile ? `<p class="dg-prof">${esc(d.profile)}</p>` : ''}
+    <div class="kvs">${kv}</div>
+    <div class="links"><a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Discogs</a>${links}</div>
+    <p class="muted dg-src">From Discogs: MusicBrainz has no match for this ${kind}. ${d.pinned ? 'Linked by you' : `Matched by name to a Discogs ${what}`}. Data provided by <a href="${esc(d.url)}" target="_blank" rel="noopener">Discogs</a>.</p></div>`);
+}
+function aboutBlock(kind, m, dg, dgOn) {
+  if (!m && dg) return discogsAbout(kind, dg);
+  if (!m) return sec('About', `<div class="muted">No MusicBrainz match yet. The lookup runs in the background, most-played first.${dgOn && kind !== 'track' ? ' Where MusicBrainz finds nothing, FoundFM also asks Discogs; its data shows here when it finds a clear match.' : ''}</div>`);
   let kv = '';
   if (kind === 'artist') {
     kv = MBF('Type', [m.type, m.gender].filter(Boolean).join(' · ')) + MBF('Country', m.area || m.country) + MBF('Origin', m.begin_area)
@@ -421,18 +440,18 @@ async function pEntity(kind, id, token) {
   }
   return `<div class="ent">${art(kind, e.id, e.name, 'sq', 200)}<div class="meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : ''}</div></div>
     ${sec('Listening history', `<div class="chart">${barChart(tl.items, { unit: 'month' })}</div>`)}
-    ${aboutBlock(kind, e.mb)}
+    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on)}
     ${body}
     ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
 }
 
-/* album page: the release's tracklist (MusicBrainz) merged with the scrobbles; played tracks lit, never played dimmed */
+/* album page: the release's tracklist (MusicBrainz, else Discogs) merged with the scrobbles; played tracks lit, never played dimmed */
 let ALB = null, albSort = 'album';
 // one track under two spellings: letters and digits only, no "feat. …" / "п.у. …", ё = е
 const tkey = s => (s || '').replace(/\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)(?![\p{L}]).*$/iu, '')
   .normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
 function albumTracks() {
-  const e = ALB, tl = e.mb?.tracklist || [];
+  const e = ALB, tl = e.mb?.tracklist || e.discogs?.tracklist || [];
   const plays = new Map();
   e.tracks.forEach(t => { const k = tkey(t.name), p = plays.get(k); if (p) p.c += t.c; else plays.set(k, { id: t.id, name: t.name, c: t.c }); });
   const used = new Set();

@@ -229,6 +229,23 @@ function relinkDialog(kind, id, name, artist) {
   go.addEventListener('click', lookup);
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
 }
+function discogsDialog(kind, id, name, artist) {
+  const pages = kind === 'artist' ? '<b>artist</b> page' : '<b>master</b> or <b>release</b> page';
+  const now = artist ? `${esc(name)} <span class="muted">— ${esc(artist)}</span>` : esc(name);
+  modal('Link a Discogs page', `<p style="margin:0 0 10px">MusicBrainz has no match for <b>${now}</b>. Paste the Discogs link of the right ${kind} (an ${pages}); FoundFM shows what Discogs has for it in About. Nothing in your library is renamed. An empty link goes back to automatic matching.</p>
+    <div class="rl-row"><input type="text" id="dgurl" placeholder="https://www.discogs.com/${kind === 'artist' ? 'artist' : 'master'}/…" autocomplete="off"></div>
+    <div id="dgres" class="rl-res"></div>`, [
+    { label: 'Cancel', onClick: ({ close }) => close() },
+    { label: 'Use this page', cls: 'pri', onClick: async ({ close, el }) => {
+      try { await post('/api/admin/discogs-link', { kind, id, url: $('#dgurl', el).value.trim() }); }
+      catch (e) { $('#dgres', el).innerHTML = `<p class="rl-err" style="margin:0">${esc(e.message)}</p>`; return; }
+      close();
+      toast('Asking Discogs…', { ms: 3000 });
+      const s = document.querySelector('.srcs');
+      if (s) loadSources(s, true);
+    } },
+  ]);
+}
 function hideDialog(trackId, ts, label) {
   modal('Delete scrobble', `<p style="margin:0">Remove this scrobble from the library?</p><p class="muted" style="margin:8px 0 0">${esc(label)}</p>
     <p class="muted" style="font-size:13px;margin:8px 0 0">Your CSV is not touched; undo brings it back.</p>`, [
@@ -303,14 +320,14 @@ function deleteTracksDialog(tracks) {
 function entityBar(kind, e) {
   if (!isOn()) return '';
   const a = (act, label, extra = '') => `<button data-ad="${act}" data-kind="${kind}" data-id="${e.id}" data-name="${esc(e.name)}" data-artist-id="${e.artist_id ?? ''}" data-artist="${esc(e.artist ?? '')}" ${extra}>${label}</button>`;
-  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}${kind === 'track' ? a('deltrack', 'Delete track…', 'class="warnb"') : ''}
+  return `<div class="adm-bar">${a('rename', 'Rename')}${a('merge', 'Merge into…')}${kind !== 'track' ? a('image', 'Change image') : ''}${kind === 'track' ? a('setalbum', 'Set album…') : ''}${a('relink', 'Replace from MusicBrainz…')}${kind !== 'track' && !e.mb && e.discogs_on ? a('dglink', 'Link Discogs page…') : ''}${kind === 'track' ? a('deltrack', 'Delete track…', 'class="warnb"') : ''}
     ${kind === 'artist' ? `<a class="btn" href="#/cleanup?tab=noalbum&artist_id=${e.id}">Fix missing albums</a>` : ''}
     <span class="srcs" data-kind="${kind}" data-id="${e.id}"></span></div>`;
 }
 
 /* ---------------------------------------------------------------- data sources of one artist / album / track */
-const SRC_MARK = { ok: '✓', custom: '✓', none: '✗', missing: '…', off: '–' };
-const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', missing: 'not looked up yet', off: 'switched off' };
+const SRC_MARK = { ok: '✓', custom: '✓', none: '✗', ambiguous: '?', missing: '…', off: '–' };
+const SRC_WORD = { ok: 'found', custom: 'set by you', none: 'nothing found', ambiguous: 'several candidates, none picked (link one by hand)', missing: 'not looked up yet', off: 'switched off' };
 let srcTimer = null;
 function srcPills(d, kind, id) {
   const pills = d.sources.map(s => {
@@ -443,8 +460,17 @@ async function mbTab(q) {
   const kind = q.get('kind') || 'artist', page = pageNo(q);
   const d = await F.api('/api/admin/mb-missing', { kind, limit: PS, offset: page * PS });
   const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=mb&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
-  return `<div><div class="seg" style="margin-bottom:14px">${sub}</div></div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.</p>
-    ${d.items.length ? d.items.map(it => `<div class="row" style="grid-template-columns:minmax(0,1fr) 80px"><div class="tx"><b>${link(kind, it.id, it.name)}</b>${it.artist ? `<i>${esc(it.artist)}</i>` : ''}</div><span class="cn">${fmt(it.n)}</span></div>`).join('') + pager(`#/cleanup?tab=mb&kind=${kind}`, page, d.total) : '<div class="muted" style="padding:30px 0">Nothing yet.</div>'}`;
+  const dgOn = d.discogs?.enabled && kind !== 'track';
+  const DG = { ok: ['Discogs ✓', 'ok', 'Discogs found it; its data shows in About'], none: ['Discogs ✗', 'no', 'Discogs found nothing either'],
+    ambiguous: ['Discogs ?', 'no', 'Discogs has several candidates and none was picked: open it and link the right Discogs page'] };
+  const dg = it => {
+    if (!dgOn && !it.discogs) return '';
+    const [l, c, t] = DG[it.discogs] || ['Discogs …', 'q', 'Discogs is not asked yet'];
+    return it.discogs_url ? `<a class="src-p ${c}" href="${esc(it.discogs_url)}" target="_blank" rel="noopener noreferrer" title="${esc(t)}">${l}</a>` : `<span class="src-p ${c}" title="${esc(t)}">${l}</span>`;
+  };
+  const note = kind === 'track' ? '' : dgOn ? ' Discogs is asked about each of these next; the pill shows what it found.' : ' With a Discogs token (see README) FoundFM also asks Discogs about these.';
+  return `<div><div class="seg" style="margin-bottom:14px">${sub}</div></div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.${note}</p>
+    ${d.items.length ? d.items.map(it => `<div class="row mbm-row"><div class="tx"><b>${link(kind, it.id, it.name)}</b>${it.artist ? `<i>${esc(it.artist)}</i>` : ''}</div><span class="mbm-dg">${dg(it)}</span><span class="cn">${fmt(it.n)}</span></div>`).join('') + pager(`#/cleanup?tab=mb&kind=${kind}`, page, d.total) : '<div class="muted" style="padding:30px 0">Nothing yet.</div>'}`;
 }
 
 async function history() {
@@ -506,6 +532,7 @@ const H = {
   'del-clear': () => { DEL.clear(); document.querySelectorAll('.tpick').forEach(x => { x.checked = false; }); delBar(); },
   'del-go': () => deleteTracksDialog(DEL),
   relink: b => relinkDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artist),
+  dglink: b => discogsDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artist),
   image: b => imageDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   hide: b => hideDialog(+b.dataset.t, +b.dataset.ts, b.dataset.label),
   refresh: async b => {
