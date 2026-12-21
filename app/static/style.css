@@ -188,6 +188,9 @@ nav a.on { color: var(--text); background: var(--surface-2); }
   nav { order: 3; width: 100%; flex: none; }
   .search { order: 2; flex: 1; width: auto; }
 }
+/* edit mode adds four links: a narrower search box and tighter links keep them on one row above 1150px */
+body.admin .search { width: 180px; }
+body.admin nav a { padding-inline: 8px; }
 @media (max-width: 1150px) {
   body.admin .top-in { flex-wrap: wrap; height: auto; padding-block: 8px; row-gap: 8px; }
   body.admin nav { order: 3; width: 100%; flex: none; }
@@ -373,4 +376,47 @@ body.admin .hr { grid-template-columns: 40px minmax(0, 1.4fr) minmax(0, 1fr) min
   input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
   .tpick { width: 24px; height: 24px; }
   .row.pk { grid-template-columns: 24px 26px 40px minmax(0, 1fr) 54px; }
+}
+
+/* playlists */
+.pl-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 12px 14px; margin: 0 0 16px; font-size: 14px; }
+.pl-note.warn { border-color: var(--accent); }
+.pl-note button { padding: 7px 14px; border-radius: 8px; background: var(--accent); border: 1px solid var(--accent); color: #17100e; font-weight: 600; }
+.pl-form { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 16px; }
+.pl-top, .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px 14px; }
+.pl-top { margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.pl-f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+.pl-f > span { color: var(--text); font-weight: 550; }
+.pl-f i { font-style: normal; font-size: 12px; }
+.pl-f input[type=text], .pl-f input[type=number], .pl-f input[type=date], .pl-f select { height: 38px; padding: 0 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; font-size: 14px; outline: none; width: 100%; min-width: 0; color-scheme: dark; }
+.pl-f input:focus, .pl-f select:focus { border-color: var(--accent); }
+.pl-f.chk { flex-direction: row; align-items: center; align-self: start; height: 38px; margin: 21px 0 0; }
+.pl-form[data-mode=history] .pl-d, .pl-form[data-mode=discover] .pl-h { display: none; }
+.pl-act { margin-top: 16px; align-items: center; }
+.pl-act .btn { font-size: 13.5px; }
+.pl-act button:disabled { opacity: .4; cursor: default; }
+.pl-notes { margin: 0 0 12px; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.pl-row { display: grid; grid-template-columns: 34px minmax(0, 1.3fr) minmax(0, 1fr) 70px; gap: 12px; align-items: center; padding: 8px 10px; border-radius: 8px; }
+.pl-row:hover { background: var(--surface); }
+.pl-row.off { opacity: .45; }
+.pl-row .rk { color: var(--muted); text-align: right; font-size: 13px; }
+.pl-row .tx { display: flex; flex-direction: column; min-width: 0; }
+.pl-row .tx b, .pl-row .tx i { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-row .tx b { font-weight: 550; }
+.pl-row .tx i { font-style: normal; color: var(--muted); font-size: 13px; }
+.pl-row .why { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-row .why i { font-style: normal; margin-left: 6px; opacity: .8; }
+.pl-row .cn { text-align: right; color: var(--muted); font-size: 13px; }
+.pl-um { margin-top: 18px; }
+.pl-um summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 8px 0; }
+.pl-job { display: flex; align-items: center; gap: 12px; padding: 20px 0; color: var(--muted); }
+.pl-job i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@media (max-width: 640px) {
+  .pl-form { padding: 12px; }
+  .pl-top, .pl-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .pl-top .pl-f { grid-column: 1 / -1; }
+  .pl-row { grid-template-columns: 26px minmax(0, 1fr) 54px; gap: 8px; padding: 8px 4px; }
+  .pl-row .why { grid-column: 2 / 4; grid-row: 2; margin-top: -4px; }
+  .pl-act button, .pl-act .btn { padding-block: 9px; }
+  .pl-note button { width: 100%; padding-block: 10px; }
 }

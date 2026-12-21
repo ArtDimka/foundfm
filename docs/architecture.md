@@ -277,10 +277,77 @@ depends on what MusicBrainz knows at that moment.
 Admin routes: `GET spotify` (status), `GET spotify/callback`; `POST spotify/connect`, `spotify/disconnect`,
 `spotify/poll`, `spotify/import` (body: the JSON file, up to 64 MB). `FOUNDFM_NO_SPOTIFY=1` turns all requests off.
 
+Scopes: `user-read-recently-played` for scrobbling plus `PLAYLIST_SCOPES` (`playlist-read-private`,
+`playlist-modify-private`, `playlist-modify-public`, `user-library-read`) for the playlist builder. The granted scopes
+come from the token answer's `scope`; a refresh answer without `scope` keeps the stored one, so an old login is never
+taken for a new one. `missing_scopes()` (also in `GET spotify` as `scopes_missing`) drives the **Reconnect Spotify**
+prompt; the poller only needs the first scope and keeps working with an old token.
+
+`api_call(method, path, params, body)` is the door for the playlist builder (the poller keeps `api_get` and its own
+back-off): at least `CALL_GAP` (0.25 s) between calls, one refresh on 401, a 429 with `Retry-After` up to 10 s is
+waited out, a longer one (or the fourth in a row) raises `RateLimited` and blocks every call until Spotify's deadline;
+5xx is retried with growing waits for GET only, so a POST that may have created a playlist is never sent twice.
+
+## Playlists (`app/playlists.py`)
+
+A builder is a name, a title and a rules dict (`DEFAULTS`, checked by `validate`). `TEMPLATES` ships three
+(`new-artists`, `discovery`, `nostalgia`); they are ordinary rows of `builders` and **Reset to template** writes the
+shipped rules back. Everything is in `data/playlists.db`:
+
+- `builders(name, title, rules, playlist_id, playlist_url, saved_at)`, `previews(builder, built_at, data)` (the last
+  build, JSON), `owned(playlist_id, builder)` (every playlist FoundFM created), `shown(builder, artist_key, ts)`
+  (artists saved, for "no repeat for N weeks"; a year is kept);
+- `http_cache(key, fetched_at, body)` (Deezer / ListenBrainz answers, 30 days; Deezer album genres 180 days),
+  `sp_match(q, uri, …)` (Spotify search results including "not found", 30 days), `sp_library` + `state` (artists of
+  the Spotify library, refreshed daily).
+
+**History builders** (`build_history`) read `foundfm.db`: per track the plays in the period, all plays and the last
+play; tracks are grouped by (`artist_key`, `track_key`) so "Song", "Song (2011 Remaster)" and "Song feat. X" are one
+entry with summed plays (the most played spelling names it). Then min / max plays, "not played for N days" (counted
+back from the last scrobble, not today, so an old export still works), artists, MusicBrainz genres (`mb_genre`, top
+5), order and the per-artist / per-genre caps.
+
+**Discover builders** (`build_discover`): seeds are the top 10 of `taste()` (share of plays all time 40 %, last
+12 months 35 %, last 90 days 25 %) plus an Efraimidis-Spirakis weighted draw from the top 150, so each build differs;
+podcast / noise names and excluded genres are skipped. Per seed: ListenBrainz similar artists (labs API, by the
+seed's MBID from `mb_raw` or the export) and Deezer `artist/{id}/related`, ranked by closeness. With `hops: 2` the two
+closest new artists of each seed are expanded the same way at half weight, which reaches smaller artists. A candidate
+is dropped when any of its keys (`artist_keys`: the whole credit and each credited artist; case, accents, punctuation,
+Cyrillic transliteration and a leading "the" ignored) is a library artist, an excluded artist, an artist of the
+Spotify library (saved tracks and the user's own playlists, FoundFM's excluded), an artist of an `avoid_builders`
+preview, or was shown within `no_repeat_weeks`. Then per candidate (best first, randomly jittered): tags (ListenBrainz
+`metadata/artist`, else the Deezer album genres), the Deezer fan count against `min_fans` / `max_fans`, the Deezer top
+tracks; a track crediting a known artist drops the candidate, karaoke / cover / tribute titles are skipped and the
+plain version comes first. Caps: `per_artist`, `per_seed`, `per_genre`.
+
+Network (`Net`): one lock, per-host gaps (Deezer 0.5 s, ListenBrainz 1 s), at most `MAX_REQUESTS` per build (the
+build stops early and says so; answers are cached so the next build goes further), 429 / 5xx and Deezer quota errors
+(codes 4, 700, which come with HTTP 200) back off with growing waits honouring `Retry-After`; a source that keeps
+failing is noted and the build goes on without it. `FOUNDFM_NO_DISCOVERY=1` turns these requests off.
+
+**Matching** (`find_track`): first the URIs Spotify already reported for played tracks (`spotify.db`), else
+`GET /search` with `artist:"…" track:"…"` (then the main artist of a "A feat. B" credit, then plain words). A hit needs
+the same artist (`artist_matches`) and title core (`track_key`, or a close / prefix match at a lower score);
+karaoke, cover, tribute, "in the style of" and similar versions are rejected unless the query asked for one; an
+unrequested live / remix / edit version loses 0.2, a compilation 0.05, an unplayable track 0.3. After a `RateLimited`
+the build stops searching and lists the rest as "not found".
+
+**Saving** (`save`): `GET /me` and `GET /me/playlists` check that the builder's playlist still exists and belongs to
+the user; otherwise `POST /me/playlists` creates a private one and its id goes to `owned`. Then one
+`PUT /playlists/{id}/items` with up to 100 URIs replaces the tracks. `_replace_items` refuses any id that is not in
+`owned`, so no other playlist can be changed; nothing is ever deleted and Liked Songs are only read.
+
+Builds run in a background thread (one at a time, `JOB`); the page polls. Admin routes: `GET playlists` (builders,
+defaults, Spotify readiness, job), `GET playlists/preview?name=`; `POST playlists/put {name, title, rules}`,
+`playlists/delete`, `playlists/build`, `playlists/save` (all `{name}`). Command line:
+`python app/playlists.py list | build <name> [--save]`.
+
 ## Frontend (`app/static`)
 
 Plain JavaScript, hash routing, no framework or build. `app.js` renders the pages and exposes `window.FFM`;
-`admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`). Charts are
+`admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`);
+`playlists.js` adds the Playlists page the same way (the rule form shows the history or discover fields by
+`data-mode`). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
 
 The *About* block shows MusicBrainz data, or `discogsAbout` (labelled "From Discogs", with "Data provided by Discogs"
