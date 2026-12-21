@@ -14,8 +14,11 @@ Rate: >= 1.2 s between requests (Discogs allows 60 a minute), a pause when X-Dis
 back-off on 429 / 5xx, and a full stop when the token is refused. FOUNDFM_NO_DISCOGS=1 switches it off (test
 instances). The token goes only into the Authorization header: never into URLs, logs, errors or API answers.
 
-Only fields Discogs publishes as CC0 (names, notes, dates, formats, labels, tracklists, identifiers, links, genres
-and styles) are kept, trimmed, in data/discogs.db; images (restricted data under the API terms) are not used.
+API terms (https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use): only fields Discogs lists
+as CC0 data (names, notes, dates, formats, labels, tracklists, identifiers, links, genres and styles) are kept,
+trimmed, in data/discogs.db; images are not used. Shown data may be at most six hours behind Discogs and may be kept
+only as long as needed, so an older answer is asked again when its page is opened (`fresh`) and answers MusicBrainz
+has made unnecessary are dropped (`prune`). The UI shows "Data provided by Discogs" linking to the page.
 """
 import collections
 import json
@@ -43,6 +46,7 @@ GAP = 1.2            # seconds between request starts: at most 50 a minute (the 
 LOW = 2              # X-Discogs-Ratelimit-Remaining at or below this: wait for the window to clear
 WINDOW = 60          # Discogs counts requests over a moving 60-second window
 RESCAN = 600         # seconds between looks for new MusicBrainz misses once the queue is empty
+FRESH = 6 * 3600     # API terms: shown data may be at most six hours behind Discogs
 STATE = {"running": False, "current": None, "last_error": None, "requests": 0, "checked": 0, "total": 0,
          "max_per_min": 0, "refused": False, "refreshing": None}
 _last = [-1e9]
@@ -353,10 +357,13 @@ def lookup(out, kind, lid):
             store(out, kind, lid, hit[0], hit[1], "ok", data)
             return
         hit = None
-    if out.execute("SELECT 1 FROM dg_raw WHERE kind = ? AND local_id = ? AND status = 'ok'", (kind, lid)).fetchone():
-        out.execute("UPDATE dg_raw SET checked_at = ? WHERE kind = ? AND local_id = ?", (int(time.time()), kind, lid))
-        out.commit()
-        return
+    old = out.execute("SELECT dgtype, dgid FROM dg_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
+                      (kind, lid)).fetchone()
+    if old:   # keep the earlier match, with its data fetched again so it stays current
+        data = fetch(*old)
+        if data:
+            store(out, kind, lid, old[0], old[1], "ok", data)
+            return
     store(out, kind, lid, None, None, hit or "none", None)
 
 
@@ -455,6 +462,7 @@ def run_once(out):
     """One pass: queued requests first, then every MusicBrainz miss not asked about yet. Resumable: what is stored
     is never asked again, so a restart carries on where the last run stopped. -> how many were looked up."""
     _drain(out)
+    prune(out)
     jobs = _jobs()
     STATE.update(running=True, total=len(jobs), checked=0)
     n = 0
@@ -521,7 +529,7 @@ def info(kind, lid):
         return None
     c = _ro()
     try:
-        r = c.execute("SELECT dgtype, dgid, data FROM dg_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
+        r = c.execute("SELECT dgtype, dgid, data, checked_at FROM dg_raw WHERE kind = ? AND local_id = ? AND status = 'ok'",
                       (kind, lid)).fetchone()
         pin = c.execute("SELECT 1 FROM dg_pin WHERE kind = ? AND local_id = ?", (kind, lid)).fetchone()
     finally:
@@ -529,7 +537,33 @@ def info(kind, lid):
     if not r or not r[2]:
         return None
     return {"source": "discogs", "type": r[0], "id": r[1], "url": page_url(r[0], r[1]), "pinned": bool(pin),
-            **json.loads(r[2])}
+            "checked_at": r[3], **json.loads(r[2])}
+
+
+def fresh(kind, lid, data):
+    """The API terms do not allow showing Discogs data more than six hours behind Discogs: an older answer is
+    asked again (ahead of the background jobs) when its page is opened. -> place in the queue, or None."""
+    if data and time.time() - (data.get("checked_at") or 0) > FRESH:
+        return request(kind, lid)
+    return None
+
+
+def prune(out):
+    """The terms allow keeping Discogs data only as long as it is needed: drop the answers for artists / albums
+    MusicBrainz has found since (a pasted link stays). -> how many were dropped."""
+    c = dbmod.connect()
+    try:
+        gone = c.execute("SELECT d.kind, d.local_id FROM dg.dg_raw d JOIN mb.mb_raw r ON r.kind = d.kind "
+                         "AND r.local_id = d.local_id AND r.status = 'ok' WHERE NOT EXISTS (SELECT 1 FROM dg.dg_pin p "
+                         "WHERE p.kind = d.kind AND p.local_id = d.local_id)").fetchall()
+    finally:
+        c.close()
+    for kind, lid in gone:
+        out.execute("DELETE FROM dg_raw WHERE kind = ? AND local_id = ?", (kind, lid))
+        if kind == "album":
+            out.execute("DELETE FROM track_len WHERE album_id = ?", (lid,))
+    out.commit()
+    return len(gone)
 
 
 def status():

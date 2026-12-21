@@ -268,12 +268,15 @@ api.discogs.com, and never appears in logs or API answers. Without a token nothi
 
 - At most one request every 1.2 seconds (Discogs allows 60 a minute), one worker, a one-minute pause when Discogs'
   `X-Discogs-Ratelimit-Remaining` runs low or it answers 429, and a stop when the token is refused.
-- Each artist / album is asked once; answers are kept in `data/discogs.db`, so a restart carries on where it left
-  off. An album takes three requests (search, master, its main release), an artist two.
+- Each artist / album is looked up once in the background; answers are kept in `data/discogs.db`, so a restart
+  carries on where it left off. An album takes three requests (search, master, its main release), an artist two.
 - Only data Discogs publishes under CC0 is kept (names, notes, dates, formats, labels, tracklists, identifiers,
   links, genres and styles), trimmed to what the page shows. Discogs images are *restricted data* under the
   [API Terms of Use](https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use), so FoundFM does
   not use them; covers and pictures still come from the Cover Art Archive and Deezer.
+- The terms allow showing Discogs data at most six hours behind Discogs and keeping it only as long as needed. So
+  an answer older than six hours is asked again when its page is opened (the page shows the new data on the next
+  visit), and answers for entries MusicBrainz has found since are dropped (a link you pasted stays).
 - As the terms require, Discogs data is shown with "Data provided by Discogs" linking to the Discogs page.
   This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a
   trademark of Zink Media, LLC.
