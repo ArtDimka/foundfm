@@ -52,6 +52,8 @@ LB_LABS = "https://labs.api.listenbrainz.org"
 LB_ALGO = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
 GAP = {"api.deezer.com": 0.5, "api.listenbrainz.org": 1.0, "labs.api.listenbrainz.org": 1.0}
 CACHE_DAYS = 30
+HIT_DAYS = 365         # a found Spotify track keeps its URI; re-searching it only costs quota
+MAX_SEARCHES = 150     # Spotify search requests per build (a track takes 1-3); the rest is cache/history only
 MAX_REQUESTS = 1000    # per build, all discovery hosts together: a build stops asking (and says so) after this
 NET_FAILS = 3          # this many failures in a row and a host (or Spotify search) is left out for the rest of a build
 DAY = 86400
@@ -345,13 +347,25 @@ def score(q_artist, q_track, it):
     return sc, how
 
 
-def find_track(c, q_artist, q_track):
-    """Search Spotify -> {uri, name, artists, why} or None. Answers (also "not there") are cached 30 days; a failed
-    search is not cached. Raises spotify.RateLimited and spotify.NetworkError: the caller decides when to stop."""
+def cached_match(c, q_artist, q_track):
+    """-> (known, hit): a cached answer without asking Spotify. A found track stays valid for HIT_DAYS, "not on
+    Spotify" for CACHE_DAYS (it may appear later)."""
     key = artist_key(q_artist) + "\x1f" + track_key(q_track)
     row = c.execute("SELECT uri, name, artists, why, fetched_at FROM sp_match WHERE q = ?", (key,)).fetchone()
-    if row and time.time() - row[4] < CACHE_DAYS * DAY:
-        return {"uri": row[0], "name": row[1], "artists": json.loads(row[2]), "why": row[3]} if row[0] else None
+    if row and time.time() - row[4] < (HIT_DAYS if row[0] else CACHE_DAYS) * DAY:
+        return True, ({"uri": row[0], "name": row[1], "artists": json.loads(row[2]), "why": row[3]} if row[0] else None)
+    return False, None
+
+
+def find_track(c, q_artist, q_track, state=None):
+    """Search Spotify -> {uri, name, artists, why} or None. Answers are cached (see cached_match); a failed search
+    is not cached. `state["searches"]` counts the search requests of this build; at MAX_SEARCHES it raises
+    SearchCapReached before sending. Raises spotify.RateLimited and spotify.NetworkError: the caller decides when
+    to stop."""
+    key = artist_key(q_artist) + "\x1f" + track_key(q_track)
+    known, hit = cached_match(c, q_artist, q_track)
+    if known:
+        return hit
     core = track_core(q_track)
     main = _SPLIT.split(q_artist)[0].strip()
     queries = [f'artist:"{q_artist}" track:"{core}"', f"{q_artist} {core}"]
@@ -359,6 +373,10 @@ def find_track(c, q_artist, q_track):
         queries.insert(1, f'artist:"{main}" track:"{core}"')
     best, failed = None, False
     for q in queries:
+        if state is not None:
+            if state.get("searches", 0) >= MAX_SEARCHES:
+                raise spotify.SearchCapReached(MAX_SEARCHES)
+            state["searches"] = state.get("searches", 0) + 1
         try:
             items = ((spotify.api_call("GET", "/search", {"q": q, "type": "track", "limit": 10}).get("tracks") or {})
                      .get("items") or [])
@@ -657,16 +675,20 @@ class Caps:
 def _matcher(c, out, can_search):
     """-> match(artist, track) giving a Spotify hit or None; stops searching (cache and history still used) after a
     rate limit or NET_FAILS searches in a row that could not reach Spotify, and notes it in `out["notes"]`."""
-    played, state = _played_uris(), {"limited": False, "net": 0}
+    played, state = _played_uris(), {"limited": False, "net": 0, "searches": 0}
+    out["stats"]["spotify_searches"] = 0
 
     def match(artist, track):
         u = played.get((artist_key(artist), track_key(track)))
         if u:
             return {"uri": u, "name": track, "artists": [{"id": None, "name": artist}], "why": "played on Spotify"}
+        known, hit = cached_match(c, artist, track)
+        if known:  # also while searching is paused: the cache costs no request
+            return hit
         if not can_search or state["limited"]:
             return None
         try:
-            hit = find_track(c, artist, track)
+            hit = find_track(c, artist, track, state)
         except spotify.RateLimited as e:
             state["limited"] = True
             out["notes"].append(f"Spotify search paused: {e}")
@@ -677,6 +699,8 @@ def _matcher(c, out, can_search):
                 state["limited"] = True
                 out["notes"].append(f"Spotify search stopped, Spotify cannot be reached: {e}")
             return None
+        finally:
+            out["stats"]["spotify_searches"] = state["searches"]
         state["net"] = 0
         return hit
     return match
