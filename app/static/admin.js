@@ -1,5 +1,5 @@
-/* FoundFM edit mode: rename / merge / set album / delete scrobble / change image, plus the clean-up queues
-   and the edit history. Talks to /api/admin/*. Every change is an undoable entry in the edit log. */
+/* FoundFM edit mode: rename / merge / set album / delete scrobble / change image, and the Spotify settings.
+   The clean-up queues and the edit history are in cleanup.js. Talks to /api/admin/*. Every change is an undoable entry in the edit log. */
 (() => {
 'use strict';
 const F = window.FFM;
@@ -36,7 +36,7 @@ function toast(html, { undo, ms = 9000, warn = false } = {}) {
   el.addEventListener('click', async e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.ad === 'toast-undo') { el.remove(); await undoOps(undo, true); }
+    if (b.dataset.ad === 'toast-undo') { el.remove(); await (typeof undo === 'function' ? undo() : undoOps(undo, true)); }
     else el.remove();
   });
   box.appendChild(el);
@@ -68,7 +68,7 @@ async function runOps(ops, okText, goto) {
 async function undoOps(ids, undone) {
   const done = busy(undone ? 'Undoing…' : 'Redoing…');
   try {
-    for (const id of ids) await post('/api/admin/undo', { id, undone });
+    await post('/api/admin/undo', { ids, undone });
     done();
     await F.reload();
     toast(undone ? 'Undone' : 'Redone', { ms: 4000 });
@@ -100,7 +100,8 @@ function picker(host, { kind, artistId, placeholder, onPick, exclude = null }) {
     if (kind === 'artist' && q.length < 2) { list.innerHTML = ''; return; }
     const d = await F.api('/api/admin/pick', { kind, artist_id: artistId, q });
     d.items = d.items.filter(it => it.id !== exclude);
-    list.innerHTML = d.items.length ? d.items.map(it => `<button type="button" data-id="${it.id}" data-name="${esc(it.name)}"><b>${esc(it.name)}</b><span>${fmt(it.n)}</span></button>`).join('') : '<div class="muted" style="padding:8px">Nothing found</div>';
+    list.innerHTML = d.items.length ? d.items.map(it => `<button type="button" data-id="${it.id}" data-name="${esc(it.name)}">${F.art(kind, it.id, it.name, 'sq', 34)}<b>${esc(it.name)}</b><span>${fmt(it.n)}</span></button>`).join('') : '<div class="muted" style="padding:8px">Nothing found</div>';
+    F.hookImages(list);
   };
   input.addEventListener('input', debounce(load, 200));
   list.addEventListener('click', e => {
@@ -113,7 +114,8 @@ function picker(host, { kind, artistId, placeholder, onPick, exclude = null }) {
 }
 
 /* ---------------------------------------------------------------- dialogs */
-function renameDialog(kind, id, name) {
+// done: collect the change instead of making it at once (the clean-up page)
+function renameDialog(kind, id, name, done = null) {
   const m = modal(`Rename ${kind}`, `<input type="text" id="rn" value="${esc(name)}" maxlength="300" style="width:100%">
     <p class="muted" style="font-size:13px;margin:10px 0 0">Changes the displayed name only. To fix a duplicate, use Merge instead.</p>`, [
     { label: 'Cancel', onClick: ({ close }) => close() },
@@ -121,12 +123,13 @@ function renameDialog(kind, id, name) {
       const v = $('#rn', el).value.trim();
       if (!v || v === name) return close();
       close();
+      if (done) return done(v);
       await runOps([{ type: 'rename', kind, id, name: v }], 'Renamed');
     } },
   ]);
   $('#rn', m.el).select();
 }
-function mergeDialog(kind, id, name, artistId) {
+function mergeDialog(kind, id, name, artistId, done = null) {
   let target = null;
   const hint = { artist: 'Search for the artist to merge into', album: "Pick the album (of the same artist) to merge into", track: 'Pick the track (of the same artist) to merge into' }[kind];
   const m = modal(`Merge ${kind} “${name}”`, `<p style="margin:0 0 10px">All scrobbles of <b>${esc(name)}</b> will move to the one you choose. The name disappears; undo restores it.</p><div id="pk"></div><div id="mtxt" class="muted" style="margin-top:10px;font-size:13px"></div>`, [
@@ -134,6 +137,7 @@ function mergeDialog(kind, id, name, artistId) {
     { label: 'Merge', cls: 'pri', onClick: async ({ close }) => {
       if (!target) return;
       close();
+      if (done) return done(target);
       await runOps([{ type: 'merge', kind, from: id, into: target.id }], 'Merged', `#/${kind}/${target.id}`);
     } },
   ]);
@@ -145,30 +149,62 @@ function mergeDialog(kind, id, name, artistId) {
     $('#mtxt', m.el).innerHTML = `“${esc(name)}” → <b>${esc(t.name)}</b>`;
   } });
 }
-function setAlbumDialog(trackIds, artistId, artistName, text, fromAlbumId = null) {
+// done(choice): the clean-up page collects the choice; without it the change is made at once.
+// others: offer the artist's other tracks without an album, so one choice covers a whole record
+function setAlbumDialog({ tracks, artistId, artist, from = null, some = true, others = false, done = null }) {
   let chosen = null;
-  // fromAlbumId: move only the scrobbles filed under that album (a track on a compilation), so no scope choice
-  const scopes = fromAlbumId ? '' : `<label class="chk"><input type="radio" name="sc" value="missing" checked> Only scrobbles that have no album</label>
-    <label class="chk"><input type="radio" name="sc" value="all"> All scrobbles of these tracks (replaces existing albums)</label>`;
-  const m = modal('Set album', `<p style="margin:0 0 10px">${esc(text)} <span class="muted">(${esc(artistName)})</span></p>
-    <div id="pk"></div>
-    <p class="muted" style="margin:12px 0 4px;font-size:13px">…or a new album name</p>
-    <input type="text" id="newal" placeholder="New album title" maxlength="300" style="width:100%">
-    ${scopes}`, [
+  const also = new Set(), one = tracks[0].name;
+  const m = modal(from ? 'Original album' : 'Set album', `<p style="margin:0 0 12px"><b>${esc(one)}</b> <span class="muted">— ${esc(artist)}</span></p>
+    <input type="text" id="alq" placeholder="Find an album of ${esc(artist)}, or type a new name" maxlength="300" autocomplete="off" style="width:100%">
+    <div class="al-pick" id="alp"></div><div id="alo"></div>
+    ${from || !some ? '' : '<label class="set sw"><input type="checkbox" class="fc-sw" id="alall"><span>Also move scrobbles that already have another album</span></label>'}`, [
     { label: 'Cancel', onClick: ({ close }) => close() },
     { label: 'Set album', cls: 'pri', onClick: async ({ close, el }) => {
-      const name = $('#newal', el).value.trim();
-      if (!chosen && !name) { $('#newal', el).focus(); return; }
-      const scope = el.querySelector('input[name=sc]:checked')?.value || 'missing';
+      if (!chosen) return;
+      const all = [...tracks, ...also], scope = $('#alall', el)?.checked ? 'all' : 'missing';
       close();
-      await runOps([{ type: 'set_album', tracks: trackIds, album_id: name ? null : chosen.id, album_name: name || null, scope, from_album_id: fromAlbumId }], 'Album set');
+      if (done) return done({ album: chosen, tracks: all, scope });
+      await runOps([{ type: 'set_album', tracks: all.map(t => t.id), album_id: chosen.id, album_name: chosen.id ? null : chosen.name, scope, from_album_id: from }], 'Album set');
     } },
   ]);
-  const go = $('.mact .pri', m.el), newal = $('#newal', m.el);
-  const sync = () => { go.disabled = !chosen && !newal.value.trim(); };
-  go.disabled = true;
-  newal.addEventListener('input', () => { if (newal.value.trim()) { chosen = null; m.el.querySelectorAll('.pk-list button.sel').forEach(b => b.classList.remove('sel')); } sync(); });
-  picker($('#pk', m.el), { kind: 'album', artistId, placeholder: "Filter this artist's albums", onPick: a => { chosen = a; newal.value = ''; sync(); } });
+  m.el.firstElementChild.classList.add('wide');
+  const q = $('#alq', m.el), list = $('#alp', m.el), go = $('.mact .pri', m.el);
+  const sync = () => {
+    go.disabled = !chosen;
+    go.textContent = also.size ? `Set album for ${also.size + tracks.length} tracks` : 'Set album';
+    list.querySelectorAll('button').forEach(b => b.classList.toggle('on', !!chosen && (b.dataset.id ? chosen.id === +b.dataset.id : !chosen.id)));
+  };
+  const load = async () => {
+    const name = q.value.trim().replace(/\s+/g, ' ');
+    const items = (await F.api('/api/admin/pick', { kind: 'album', artist_id: artistId, q: name })).items.filter(a => a.id !== from);
+    if (!m.el.isConnected || name !== q.value.trim().replace(/\s+/g, ' ')) return;
+    const fresh = name && !items.some(a => a.name.toLowerCase() === name.toLowerCase());
+    list.innerHTML = (fresh ? `<button type="button" data-name="${esc(name)}"><span class="al-new"><span class="fc-plus"></span></span><b>${esc(name)}</b><i>New album</i></button>` : '')
+      + items.map(a => `<button type="button" data-id="${a.id}" data-name="${esc(a.name)}" title="${esc(a.name)}">${F.art('album', a.id, a.name, 'sq', 92)}<b>${esc(a.name)}</b><i>${fmt(a.n)}</i></button>`).join('')
+      || `<p class="muted">No albums of ${esc(artist)} in your library yet: type the album's name above.</p>`;
+    F.hookImages(list);
+    if (chosen && !chosen.id && chosen.name !== name) chosen = null;
+    sync();
+  };
+  q.addEventListener('input', debounce(load, 180));
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (chosen) go.click(); else $('button', list)?.click(); } });
+  list.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { chosen = { id: b.dataset.id ? +b.dataset.id : null, name: b.dataset.name }; sync(); } });
+  load(); sync();
+  if (others) F.api('/api/admin/no-album', { artist_id: artistId, limit: 200 }).then(d => {
+    const ids = new Set(tracks.map(t => t.id)), rest = d.items.filter(i => !ids.has(i.track_id));
+    if (!m.el.isConnected || !rest.length) return;
+    const box = $('#alo', m.el);
+    box.innerHTML = `<div class="al-oh"><b>Other tracks on the same album?</b><button type="button" class="lnk" id="aloall">Mark all ${rest.length}</button></div>
+      <div class="fc-pills">${rest.map(i => `<button type="button" class="fc-pill pickable" data-t="${i.track_id}">${esc(i.track)}<i>${fmt(i.n_without)}</i></button>`).join('')}</div>`;
+    const flip = (b, on) => { const i = rest.find(x => x.track_id === +b.dataset.t); b.classList.toggle('on', on); [...also].filter(t => t.id === i.track_id).forEach(t => also.delete(t)); if (on) also.add({ id: i.track_id, name: i.track }); };
+    box.addEventListener('click', e => {
+      const b = e.target.closest('button'), pills = [...box.querySelectorAll('[data-t]')];
+      if (!b) return;
+      if (b.dataset.t) flip(b, !b.classList.contains('on')); else { const on = pills.some(p => !p.classList.contains('on')); pills.forEach(p => flip(p, on)); }
+      $('#aloall', box).textContent = pills.every(p => p.classList.contains('on')) ? 'Mark none' : `Mark all ${rest.length}`;
+      sync();
+    });
+  }).catch(() => { /* the choice works without them */ });
 }
 function relinkDialog(kind, id, name, artist) {
   const page = { track: 'recording', album: 'release', artist: 'artist' }[kind];
@@ -381,155 +417,28 @@ async function loadSources(el, wasBusy = false) {
 }
 const rowTool = it => isOn() ? `<button class="x" data-ad="hide" data-t="${it.track_id}" data-ts="${it.ts}" data-label="${esc(it.track)} — ${esc(it.artist)}" title="Delete this scrobble" aria-label="Delete this scrobble">×</button>` : '';
 
-/* ---------------------------------------------------------------- clean-up page */
-const ST = { groups: {} };
-const pageNo = q => Math.max(0, +(q.get('page') || 0));
-const PS = 50;
-
-function tabs(cur) {
-  const t = [['noalbum', 'Tracks without album'], ['comp', 'On compilations'], ['dups', 'Possible duplicates'], ['mb', 'No MusicBrainz match']];
-  return `<div class="seg tabs" style="margin:14px 0 22px">${t.map(([k, l]) => `<a class="segb ${cur === k ? 'on' : ''}" href="#/cleanup?tab=${k}">${l}</a>`).join('')}</div>`;
-}
-const pager = (base, page, total) => {
-  const pages = Math.max(1, Math.ceil(total / PS));
-  return `<div class="pager"><a class="btn ${page === 0 ? 'off' : ''}" href="${base}&page=${page - 1}">← Prev</a><span class="num">${fmt(total)} · page ${page + 1} / ${fmt(pages)}</span><a class="btn ${page + 1 >= pages ? 'off' : ''}" href="${base}&page=${page + 1}">Next →</a></div>`;
-};
-
-async function cleanup(token, q) {
-  const tab = q.get('tab') || 'noalbum';
-  const head = `<div class="page-h"><p class="muted" style="margin:0">Fix what the Last.fm export or Spotify got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
-  if (tab === 'dups') return head + await dupsTab(q);
-  if (tab === 'mb') return head + await mbTab(q);
-  if (tab === 'comp') return head + await compTab(q);
-  return head + await noAlbumTab(q);
-}
-
-async function noAlbumTab(q) {
-  const page = pageNo(q), artistId = q.get('artist_id'), search = q.get('q') || '', only = q.get('only') === '1';
-  const d = await F.api('/api/admin/no-album', { limit: PS, offset: page * PS, artist_id: artistId, q: search, only_suggested: only ? 1 : '' });
-  const base = `#/cleanup?tab=noalbum${artistId ? `&artist_id=${artistId}` : ''}${search ? `&q=${encodeURIComponent(search)}` : ''}${only ? '&only=1' : ''}`;
-  const first = d.items[0];
-  const bulk = artistId && d.items.length ? `<button class="pri" data-ad="na-bulk" data-artist-id="${artistId}" data-artist="${esc(first.artist)}" data-ids="${d.items.map(i => i.track_id).join(',')}">Set album for the ${d.items.length} tracks listed…</button>` : '';
-  const rows = d.items.map(it => {
-    const s = it.suggestion;
-    return `<div class="na">
-      <span class="tt">${link('track', it.track_id, it.track)}</span>
-      <span class="ar">${link('artist', it.artist_id, it.artist)} <a class="flt" href="#/cleanup?tab=noalbum&artist_id=${it.artist_id}" title="Only this artist">⌖</a></span>
-      <span class="cn num" title="Scrobbles with no album">${fmt(it.n_without)}${it.n_with ? ` <i>of ${fmt(it.n_without + it.n_with)}</i>` : ''}</span>
-      <span class="sg">${s ? `→ <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}${s.strong ? '' : ' · one source only'}</i>` : '<i class="muted">no suggestion</i>'}</span>
-      <span class="ac">${s ? `<button data-ad="na-apply" data-id="${it.track_id}" data-album="${s.album_id ?? ''}" data-name="${esc(s.album)}">Apply</button>` : ''}<button data-ad="na-choose" data-id="${it.track_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
-  }).join('');
-  const ex = d.ext?.enabled && d.ext.total ? `<div class="muted" style="font-size:13px;margin-top:4px">Deezer / iTunes second opinion: ${fmt(d.ext.checked)} of ${fmt(d.ext.total)} tracks checked${d.ext.running ? ' (running)' : ''}. A suggestion two sources agree on counts; a single Deezer or iTunes hit is shown but not applied in bulk.</div>` : '';
-  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks have scrobbles without an album (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion.${ex}</div>
-    <div class="cu-act">${!artistId && !search && !only && d.with_suggestion ? `<button class="pri" data-ad="na-all" data-n="${d.with_suggestion}">Apply all ${fmt(d.with_suggestion)} suggestions</button>` : ''}${bulk}</div></div>
-    <div class="bar-tools"><input type="search" id="naq" value="${esc(search)}" placeholder="Search track or artist" data-base="${esc(base.replace(/&q=[^&]*/, ''))}">
-      <label class="chk" style="margin:0"><input type="checkbox" id="naonly" ${only ? 'checked' : ''}> Only with a suggestion</label>
-      ${artistId ? '<a class="btn" href="#/cleanup?tab=noalbum">Show all artists</a>' : ''}</div>
-    ${d.items.length ? `<div class="na head"><span>Track</span><span>Artist</span><span class="cn">No album</span><span>Suggested album</span><span></span></div>${rows}${pager(base, page, d.total)}` : '<div class="muted" style="padding:30px 0">Nothing here. 🎉</div>'}`;
-}
-
-async function compTab(q) {
-  const page = pageNo(q), search = q.get('q') || '';
-  const d = await F.api('/api/admin/compilations', { limit: PS, offset: page * PS, q: search });
-  const base = `#/cleanup?tab=comp${search ? `&q=${encodeURIComponent(search)}` : ''}`;
-  const rows = d.items.map(it => {
-    const s = it.suggestion;
-    return `<div class="na">
-      <span class="tt">${link('track', it.track_id, it.track)}</span>
-      <span class="ar">${link('artist', it.artist_id, it.artist)}</span>
-      <span class="cn num" title="Scrobbles filed under the compilation">${fmt(it.n)}</span>
-      <span class="sg">${link('album', it.album_id, it.album)}${s ? ` → <b>${esc(s.album)}</b> <i>${esc(s.source)}${s.n ? ` · ${fmt(s.n)}×` : ''}</i>` : ' <i class="muted">· no suggestion</i>'}</span>
-      <span class="ac">${s ? `<button data-ad="comp-apply" data-id="${it.track_id}" data-from="${it.album_id}" data-album="${s.album_id ?? ''}" data-name="${esc(s.album)}">Apply</button>` : ''}<button data-ad="comp-choose" data-id="${it.track_id}" data-from="${it.album_id}" data-artist-id="${it.artist_id}" data-artist="${esc(it.artist)}" data-track="${esc(it.track)}">Choose…</button></span></div>`;
-  }).join('');
-  return `<div class="cu-head"><div><b class="num">${fmt(d.total)}</b> tracks are filed under <b class="num">${fmt(d.albums)}</b> albums MusicBrainz marks as compilations (<span class="num">${fmt(d.scrobbles)}</span> scrobbles), <span class="num">${fmt(d.with_suggestion)}</span> with a suggestion for the original album.
-      <div class="muted" style="font-size:13px;margin-top:4px">Only the scrobbles under the compilation move; nothing changes without your click. The list grows as MusicBrainz lookups run.</div></div></div>
-    <div class="bar-tools"><input type="search" id="compq" value="${esc(search)}" placeholder="Search track, artist or album" data-base="#/cleanup?tab=comp"></div>
-    ${d.items.length ? `<div class="na head"><span>Track</span><span>Artist</span><span class="cn">Scrobbles</span><span>Compilation → original album</span><span></span></div>${rows}${pager(base, page, d.total)}` : '<div class="muted" style="padding:30px 0">Nothing here. 🎉</div>'}`;
-}
-
-async function dupsTab(q) {
-  const kind = q.get('kind') || 'artist';
-  const d = await F.api('/api/admin/duplicates', { kind });
-  ST.groups = {};
-  const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=dups&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
-  const cards = d.groups.map(g => {
-    ST.groups[g.gkey] = g;
-    return `<div class="dup" data-g="${g.gkey}">
-      <div class="dup-h"><span class="muted">${esc(g.why)}${g.artist ? ` · ${link('artist', g.artist_id, g.artist)}` : ''}</span><span class="num muted">${fmt(g.scrobbles)} scrobbles</span></div>
-      ${g.members.map((m, i) => `<label class="dm"><input type="radio" name="k${g.gkey}" value="${m.id}" ${(g.pick ?? g.members[0].id) === m.id ? 'checked' : ''}><span class="nm">${link(kind, m.id, m.name)}${m.spotify ? ` <i class="src" title="${m.spotify >= m.scrobbles ? 'Only from Spotify' : `${fmt(m.spotify)} from Spotify`}">●</i>` : ''}</span><span class="num muted">${fmt(m.scrobbles)}</span></label>`).join('')}
-      <div class="dup-a"><button data-ad="dup-mark" data-g="${g.gkey}">Merge others into the selected</button><button data-ad="dup-no" data-g="${g.gkey}">Not duplicates</button></div></div>`;
-  }).join('');
-  ST.marked = new Set();
-  const bar = `<div class="dup-bar" id="dupbar" hidden><span id="dupbar-t"></span><button data-ad="dup-clear">Clear</button><button class="pri" data-ad="dup-apply">Apply selected</button></div>`;
-  return `<div><div class="seg" style="margin-bottom:18px">${sub}</div></div>${d.groups.length ? `<div class="cu-act" style="margin:0 0 14px"><button data-ad="dup-all">Mark all for merge</button></div>` : ''}${bar}${d.groups.length ? `<p class="muted" style="margin:0 0 14px">${d.groups.length}${d.groups.length >= 300 ? '+' : ''} groups${d.groups.some(g => g.spotify) ? `: the ${fmt(d.groups.filter(g => g.spotify).length)} with a name that only came from Spotify (<i class="src">●</i>) first, with Spotify's spelling preselected (unless it only adds a remaster / edition tag), then the rest largest first` : ', largest first'}. Pick the correct spelling in each group and mark it for merging; mark as many as you like, then <b>Apply selected</b> merges them all in one rebuild. Names are never merged without that click.</p>${cards}` : '<div class="muted" style="padding:30px 0">No duplicates found. 🎉</div>'}`;
-}
-
-const dupKeep = g => +document.querySelector(`.dup[data-g="${g.gkey}"] input:checked`).value;
-function dupMark(gkey, on) {
-  const g = ST.groups[gkey], card = document.querySelector(`.dup[data-g="${gkey}"]`);
-  if (!g || !card) return false;
-  if (on) {  // a name may be in two groups (similar-name pairs): merging both at once would chain, so refuse
-    const ids = new Set(g.members.map(m => m.id));
-    if ([...ST.marked].some(k => ST.groups[k].members.some(m => ids.has(m.id)))) return false;
-    ST.marked.add(gkey);
-  } else ST.marked.delete(gkey);
-  card.classList.toggle('marked', on);
-  const b = card.querySelector('[data-ad=dup-mark]');
-  b.classList.toggle('pri', on);
-  b.textContent = on ? '✓ Marked for merge' : 'Merge others into the selected';
-  const bar = $('#dupbar');
-  bar.hidden = !ST.marked.size;
-  $('#dupbar-t').textContent = `${ST.marked.size} group${ST.marked.size === 1 ? '' : 's'} marked`;
-  return true;
-}
-
-async function mbTab(q) {
-  const kind = q.get('kind') || 'artist', page = pageNo(q);
-  const d = await F.api('/api/admin/mb-missing', { kind, limit: PS, offset: page * PS });
-  const sub = ['artist', 'album', 'track'].map(k => `<a class="segb ${k === kind ? 'on' : ''}" href="#/cleanup?tab=mb&kind=${k}">${k[0].toUpperCase() + k.slice(1)}s</a>`).join('');
-  const dgOn = d.discogs?.enabled && kind !== 'track';
-  const DG = { ok: ['Discogs ✓', 'ok', 'Discogs found it; its data shows in About'], none: ['Discogs ✗', 'no', 'Discogs found nothing either'],
-    ambiguous: ['Discogs ?', 'no', 'Discogs has several candidates and none was picked: open it and link the right Discogs page'] };
-  const dg = it => {
-    if (!dgOn && !it.discogs) return '';
-    const [l, c, t] = DG[it.discogs] || ['Discogs …', 'q', 'Discogs is not asked yet'];
-    return it.discogs_url ? `<a class="src-p ${c}" href="${esc(it.discogs_url)}" target="_blank" rel="noopener noreferrer" title="${esc(t)}">${l}</a>` : `<span class="src-p ${c}" title="${esc(t)}">${l}</span>`;
-  };
-  const note = kind === 'track' ? '' : dgOn ? ' Discogs is asked about each of these next; the pill shows what it found.' : ' With a Discogs token (see README) FoundFM also asks Discogs about these.';
-  return `<div><div class="seg" style="margin-bottom:14px">${sub}</div></div><p class="muted" style="margin:0 0 14px">MusicBrainz found nothing for these — often a typo, a missing space or a duplicate. Open one and use Rename or Merge. Lookups run in the background, so this list fills up as they finish.${note}</p>
-    ${d.items.length ? d.items.map(it => `<div class="row mbm-row"><div class="tx"><b>${link(kind, it.id, it.name)}</b>${it.artist ? `<i>${esc(it.artist)}</i>` : ''}</div><span class="mbm-dg">${dg(it)}</span><span class="cn">${fmt(it.n)}</span></div>`).join('') + pager(`#/cleanup?tab=mb&kind=${kind}`, page, d.total) : '<div class="muted" style="padding:30px 0">Nothing yet.</div>'}`;
-}
-
-async function history() {
-  const d = await F.api('/api/admin/history');
-  const when = ts => new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-  return `<div class="page-h"><p class="muted" style="margin:0 0 18px">Newest first. Undo takes a change out of the library; Redo puts it back. Nothing here touches your CSV.</p></div>
-    ${d.items.length ? d.items.map(o => `<div class="hist-row ${o.undone ? 'undone' : ''}"><span class="muted num dt">${when(o.ts)}</span><span class="lb">${esc(o.label)}${o.status && o.status !== 'applied' ? ` <i class="warnt">${esc(o.status)}</i>` : ''}</span>
-      <button data-ad="${o.undone ? 'redo' : 'undo'}" data-op="${o.id}">${o.undone ? 'Redo' : 'Undo'}</button></div>`).join('') : '<div class="muted">No edits yet.</div>'}`;
-}
-
-/* ---------------------------------------------------------------- Spotify */
-async function spotifyPage() {
+/* ---------------------------------------------------------------- Spotify (a section of the Settings page) */
+async function spotifyHtml() {
   const s = await F.api('/api/admin/spotify');
   const when = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : 'never';
-  const head = `<div class="page-h"><p class="muted" style="margin:0 0 18px">Scrobbles what you play on Spotify into the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
+  const state = (cls, title, text, acts = '') => `<div class="sp-st"><i class="${cls}"></i><div><b>${title}</b><span>${text}</span></div><div class="cu-act">${acts}</div></div>`;
   let conn;
-  if (!s.enabled) conn = '<p>Spotify is switched off on this instance (<code>FOUNDFM_NO_SPOTIFY</code>).</p>';
-  else if (!s.configured) conn = `<p>Not set up yet: create a Spotify app with the redirect URI <code>${esc(s.redirect_uri)}</code>, put its Client ID in <code>data/config.json</code> as <code>spotify_client_id</code>, and restart FoundFM.</p>`;
-  else if (s.connected) conn = `<p><b>Connected.</b> FoundFM asks Spotify for your recently played tracks every ${fmt(s.poll_minutes)} min while it runs.</p>
-    <div class="cu-act"><button class="pri" data-ad="sp-poll">Check now</button><button data-ad="sp-off">Disconnect</button></div>`;
-  else conn = `<p>Not connected.</p><div class="cu-act"><button class="pri" data-ad="sp-on">Connect Spotify</button></div>`;
-  const tiles = `<div class="tiles" style="margin:18px 0">
-    ${tile(fmt(s.in_library), 'Spotify scrobbles in the library')}
-    ${tile(fmt(s.plays.live), 'Played live')}
-    ${tile(fmt(s.plays.import), 'From history files')}
-    ${tile(esc(when(s.last_poll)), 'Last check')}</div>`;
-  const err = s.last_error ? `<p class="warnt" id="sp-err">Last error: ${esc(s.last_error)}</p>` : '';
-  const imp = `<h2 style="margin:30px 0 8px">Import your streaming history</h2>
-    <p class="muted" style="margin:0 0 12px">Spotify only remembers your last 50 plays, so older listening comes from the files Spotify sends you: Account → Privacy → <i>Extended streaming history</i>. Add the <code>Streaming_History_Audio_*.json</code> files; importing the same file again adds nothing.</p>
-    <div class="drop" id="sp-drop">Drop the files here, or <label class="lnk">choose files<input type="file" id="sp-file" accept=".json,application/json" multiple hidden></label></div>
-    <p class="muted" id="sp-res" style="font-size:13px;margin:10px 0 0">${s.plays.import_not_counted ? `${fmt(s.plays.import_not_counted)} imported plays did not count (shorter than 4 minutes, not played to the end and track length unknown).` : ''}</p>`;
-  return head + conn + err + tiles + imp;
+  if (!s.enabled) conn = state('off', 'Switched off', 'This instance runs with <code>FOUNDFM_NO_SPOTIFY</code>.');
+  else if (!s.configured) conn = `${state('off', 'Not set up yet', 'Spotify lets an app read your plays only if you register one yourself. It is free and takes two minutes.')}
+    <ol class="sp-steps"><li>Open the <a class="lnk" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Spotify dashboard</a>, press <b>Create app</b> and tick <b>Web API</b>.</li>
+      <li>Redirect URI, exactly: <code>${esc(s.redirect_uri)}</code></li>
+      <li>Copy the app's <b>Client ID</b> into <code>data/config.json</code> as <code>"spotify_client_id"</code>.</li>
+      <li>Restart FoundFM and press <b>Connect Spotify</b> here.</li></ol>`;
+  else if (s.connected) conn = state('on', 'Connected', `Checks for new plays every ${fmt(s.poll_minutes)} min · last check ${esc(when(s.last_poll))}`, '<button data-ad="sp-poll">Check now</button><button data-ad="sp-off">Disconnect</button>');
+  else conn = state('off', 'Not connected', 'Plays are not collected until you connect.', '<button class="pri" data-ad="sp-on">Connect Spotify</button>');
+  const kv = (l, v) => `<div class="ov-kv"><span>${l}</span><b>${v}</b></div>`;
+  return `<h2>Spotify</h2><p class="muted">Adds what you play on Spotify to your library. A play your Last.fm export already has (same artist and track within 3 minutes) is not added twice.</p>
+    <div class="sp-box">${conn}${s.last_error ? `<p class="warnt" id="sp-err">Last error: ${esc(s.last_error)}</p>` : ''}
+      <div class="sp-kv">${kv('Spotify scrobbles in the library', fmt(s.in_library))}${kv('Collected live', fmt(s.plays.live))}${kv('From history files', fmt(s.plays.import))}</div></div>
+    <h3>Import your streaming history</h3>
+    <p class="muted">Spotify only remembers the last 50 plays. Older ones come from the files it sends on request: <a class="lnk" href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener noreferrer">Account → Privacy</a> → <b>Extended streaming history</b>. Importing the same file again adds nothing.</p>
+    <div class="drop" id="sp-drop">Drop <code>Streaming_History_Audio_*.json</code> here, or <label class="lnk">choose files<input type="file" id="sp-file" accept=".json,application/json" multiple hidden></label></div>
+    ${s.plays.import_not_counted ? `<p class="muted">${fmt(s.plays.import_not_counted)} imported plays did not count (shorter than 4 minutes, not played to the end and track length unknown).</p>` : ''}`;
 }
 async function spImport(files) {
   const list = [...files].filter(f => /\.json$/i.test(f.name));
@@ -543,18 +452,17 @@ async function spImport(files) {
       for (const k in sum) sum[k] += last[k];
     }
     done();
-    await F.reload('#/spotify');
+    await F.reload('#/settings');
     toast(`${fmt(sum.added)} plays added, ${fmt(sum.already)} already there, ${fmt(sum.not_counted)} did not count · ${fmt(last.in_library)} Spotify scrobbles in the library`, { ms: 15000 });
   } catch (e) { done(); toast(esc(e.message), { warn: true }); F.route(); }
 }
-const tile = (v, l) => `<div class="tile"><b class="num">${v}</b><span>${l}</span></div>`;
 
 /* ---------------------------------------------------------------- events */
 const H = {
   toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } if (!isOn()) DEL.clear(); apply(); delBar(); F.rerender(); },
   rename: b => renameDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   merge: b => mergeDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artistId ? +b.dataset.artistId : null),
-  setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),
+  setalbum: b => setAlbumDialog({ tracks: [{ id: +b.dataset.id, name: b.dataset.name }], artistId: +b.dataset.artistId, artist: b.dataset.artist }),
   deltrack: b => deleteTracksDialog(new Map([[+b.dataset.id, { name: b.dataset.name, artist: b.dataset.artist }]])),
   'del-clear': () => { DEL.clear(); document.querySelectorAll('.tpick').forEach(x => { x.checked = false; }); delBar(); },
   'del-go': () => deleteTracksDialog(DEL),
@@ -568,38 +476,6 @@ const H = {
     catch (e) { b.disabled = false; return toast(esc(e.message), { warn: true }); }
     loadSources(b.closest('.srcs'), true);
   },
-  'na-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, scope: 'missing' }], 'Album set'),
-  'comp-apply': b => runOps([{ type: 'set_album', tracks: [+b.dataset.id], album_id: b.dataset.album ? +b.dataset.album : null, album_name: b.dataset.album ? null : b.dataset.name, from_album_id: +b.dataset.from }], 'Moved to the original album'),
-  'comp-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Original album for “${b.dataset.track}”.`, +b.dataset.from),
-  'na-choose': b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.track}”.`),
-  'na-bulk': b => setAlbumDialog(b.dataset.ids.split(',').map(Number), +b.dataset.artistId, b.dataset.artist, `Album for ${b.dataset.ids.split(',').length} tracks.`),
-  'na-all': b => modal('Apply all suggestions', `<p style="margin:0 0 8px">This sets the album for <b>${fmt(b.dataset.n)}</b> tracks that have no album on some scrobbles, using the album the same track already has on its other scrobbles (or the MusicBrainz tracklist).</p><p class="muted" style="margin:0">One undo step reverts all of it.</p>`, [
-    { label: 'Cancel', onClick: ({ close }) => close() },
-    { label: 'Apply all', cls: 'pri', onClick: async ({ close }) => { close(); await runOps([{ type: 'apply_suggestions' }], 'Suggestions applied'); } },
-  ]),
-  'dup-mark': b => { if (!dupMark(b.dataset.g, !ST.marked.has(b.dataset.g))) toast('One of these names is already in another marked group; apply that one first.', { warn: true }); },
-  'dup-all': () => {
-    let skipped = 0;
-    for (const k of Object.keys(ST.groups)) if (!ST.marked.has(k) && !dupMark(k, true)) skipped++;
-    if (skipped) toast(`${skipped} group(s) share a name with another marked group and were left unmarked.`, { warn: true, ms: 6000 });
-  },
-  'dup-clear': () => { for (const k of [...ST.marked]) dupMark(k, false); },
-  'dup-apply': () => {
-    const groups = [...ST.marked].map(k => ST.groups[k]);
-    const ops = groups.flatMap(g => { const keep = dupKeep(g); return g.members.filter(m => m.id !== keep).map(m => ({ type: 'merge', kind: g.kind, from: m.id, into: keep })); });
-    const moved = groups.reduce((s, g) => s + g.members.filter(m => m.id !== dupKeep(g)).reduce((t, m) => t + m.scrobbles, 0), 0);
-    const list = groups.slice(0, 12).map(g => `<li>${g.members.filter(m => m.id !== dupKeep(g)).map(m => esc(m.name)).join(', ')} → <b>${esc(g.members.find(m => m.id === dupKeep(g)).name)}</b></li>`).join('');
-    modal('Merge selected', `<ul style="margin:0;padding-left:18px">${list}</ul>${groups.length > 12 ? `<p class="muted" style="margin:6px 0 0">…and ${groups.length - 12} more groups.</p>` : ''}<p class="muted" style="margin:8px 0 0">${fmt(groups.length)} groups, ${fmt(ops.length)} names, ${fmt(moved)} scrobbles move over. One rebuild; undo is one click.</p>`, [
-      { label: 'Cancel', onClick: ({ close }) => close() },
-      { label: 'Merge all', cls: 'pri', onClick: async ({ close }) => { close(); await runOps(ops, `Merged ${groups.length} groups`); } },
-    ]);
-  },
-  async 'dup-no'(b) {
-    const g = ST.groups[b.dataset.g];
-    try { await post('/api/admin/dismiss', { kind: g.kind, gkey: g.gkey }); dupMark(g.gkey, false); b.closest('.dup').remove(); delete ST.groups[g.gkey]; } catch (e) { toast(esc(e.message), { warn: true }); }
-  },
-  undo: b => undoOps([+b.dataset.op], true),
-  redo: b => undoOps([+b.dataset.op], false),
   async 'sp-on'() {
     try { location.href = (await post('/api/admin/spotify/connect', {})).url; } catch (e) { toast(esc(e.message), { warn: true }); }
   },
@@ -609,7 +485,7 @@ const H = {
   ]),
   async 'sp-poll'() {
     const done = busy('Asking Spotify…');
-    try { const r = await post('/api/admin/spotify/poll', {}); done(); await F.reload('#/spotify'); toast(r.added ? `${fmt(r.added)} new plays` : 'Nothing new', { ms: 4000 }); }
+    try { const r = await post('/api/admin/spotify/poll', {}); done(); await F.reload('#/settings'); toast(r.added ? `${fmt(r.added)} new plays` : 'Nothing new', { ms: 4000 }); }
     catch (e) { done(); toast(esc(e.message), { warn: true }); F.route(); }
   },
 };
@@ -628,28 +504,10 @@ document.addEventListener('change', e => {
     delBar();
   }
   if (e.target.id === 'sp-file') spImport(e.target.files);
-  if (e.target.id === 'naonly') {
-    const base = $('#naq').dataset.base.replace(/&only=1/, '');
-    location.hash = base + (e.target.checked ? '&only=1' : '') + ($('#naq').value.trim() ? `&q=${encodeURIComponent($('#naq').value.trim())}` : '');
-  }
 });
-document.addEventListener('keydown', e => {
-  if (e.target.id === 'compq' && e.key === 'Enter') {
-    location.hash = e.target.dataset.base + (e.target.value.trim() ? `&q=${encodeURIComponent(e.target.value.trim())}` : '');
-  }
-  if (e.target.id === 'naq' && e.key === 'Enter') {
-    const base = e.target.dataset.base.replace(/&only=1/, '');
-    location.hash = base + ($('#naonly').checked ? '&only=1' : '') + (e.target.value.trim() ? `&q=${encodeURIComponent(e.target.value.trim())}` : '');
-  }
-});
-
 window.FFM_ADMIN = {
-  on: isOn, entityBar, rowTool, pick, post, toast, busy, modal,
-  afterRender() { apply(); delBar(); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
+  on: isOn, entityBar, rowTool, pick, post, toast, busy, modal, runOps, undoOps, renameDialog, mergeDialog, setAlbumDialog, relinkDialog, spotifyHtml,
+  afterRender(page) { apply(); delBar(); window.FFM_CLEANUP?.afterRender(page); const s = $('.srcs'); if (s && isOn()) loadSources(s); },
 };
-window.FFM_PAGES = {
-  cleanup: async (token, q) => cleanup(token, q),
-  history: async () => history(),
-  spotify: async () => spotifyPage(),
-};
+window.FFM_PAGES = {};
 })();

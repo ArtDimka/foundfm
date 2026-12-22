@@ -9,7 +9,7 @@ import shutil
 import time
 import urllib.parse
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import db as dbmod
 import edits
@@ -342,11 +342,23 @@ def relink_targets(c, ops):
 
 
 # ---------------------------------------------------------------- queues: tracks without album
+_NO_NAME = re.compile(r"^\W*(?:other|unknown(?: album)?|неизвест\w*\W*(?:альбом)?)[\W\d]*$", re.I)
+
+
+def _placeholder_albums(c):
+    """Ids of albums named by a player that knew no album ("Other", "Unknown Album"): never suggested, unless
+    MusicBrainz has an album of that name for the artist."""
+    return {i for i, name, st in c.execute("SELECT al.id, al.name, r.status FROM albums al LEFT JOIN mb.mb_raw r "
+                                           "ON r.kind = 'album' AND r.local_id = al.id") if st != "ok" and _NO_NAME.match(name)}
+
+
 def _best_known_albums(c):
     """track_id -> (album_id, scrobbles) from the track's own scrobbles that do have an album."""
-    best = {}
+    best, skip = {}, _placeholder_albums(c)
     for tid, al, n in c.execute("SELECT track_id, album_id, COUNT(*) FROM scrobbles WHERE album_id IS NOT NULL "
                                 "GROUP BY track_id, album_id"):
+        if al in skip:
+            continue
         if tid not in best or n > best[tid][1]:
             best[tid] = (al, n)
     return best
@@ -410,7 +422,7 @@ def _suggestion_rows(c, where="", args=()):
                 name = names.get(al) if al else vs[0][1]
                 sources = [v[0] for v in vs]
                 # strong = two sources agree, or MusicBrainz alone (as before); a lone Deezer / iTunes hit is shown
-                # but left out of "Apply all"
+                # but left out of "Accept all sure ones"
                 sug = {"album_id": al, "album": name, "source": " + ".join(sources), "n": None,
                        "strong": len(vs) >= 2 or sources == ["MusicBrainz tracklist"]}
         out.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
@@ -427,20 +439,45 @@ def _artist_albums(c):
     return out
 
 
+_rows_cache = {}
+ROWS_SECONDS = 60   # searching and paging a queue must not compute it again; new lookups show up after this long
+
+
+def _queue(name, compute):
+    stamp = (dbmod.DB_PATH, dbmod.DB_PATH.stat().st_mtime)
+    hit = _rows_cache.get(name)
+    if hit and hit[0] == stamp and time.monotonic() - hit[1] < ROWS_SECONDS:
+        return hit[2]
+    rows = compute()
+    _rows_cache[name] = (stamp, time.monotonic(), rows)
+    return rows
+
+
+def _by_suggestion(rows, q):
+    only = "yes" if q.get("only_suggested") == "1" else q.get("sug")
+    return [r for r in rows if bool(r["suggestion"]) == (only == "yes")] if only in ("yes", "no") else rows
+
+
 def no_album(c, q):
-    artist_id = int(q["artist_id"]) if q.get("artist_id") else None
-    where, args = (" WHERE s.artist_id = ?", (artist_id,)) if artist_id else ("", ())
-    rows = _suggestion_rows(c, where, args)
+    rows = everything = _queue("no-album", lambda: _suggestion_rows(c))
+    if q.get("artist_id"):
+        rows = [r for r in rows if r["artist_id"] == int(q["artist_id"])]
     search = dbmod.fold((q.get("q") or "").strip())
     if search:
         rows = [r for r in rows if search in dbmod.fold(r["track"]) or search in dbmod.fold(r["artist"])]
-    if q.get("only_suggested") == "1":
-        rows = [r for r in rows if r["suggestion"]]
-    total = len(rows)
-    sug = sum(1 for r in rows if r["suggestion"] and r["suggestion"]["strong"])
+    rows = _by_suggestion(rows, q)
     off, lim = int(q.get("offset") or 0), min(int(q.get("limit") or 50), 200)
-    return {"total": total, "with_suggestion": sug, "scrobbles": sum(r["n_without"] for r in rows),
-            "items": rows[off:off + lim]}
+    same = Counter(r["artist_id"] for r in everything)   # tracks without an album, per artist
+    return {"total": len(rows), "with_suggestion": sum(1 for r in rows if r["suggestion"] and r["suggestion"]["strong"]),
+            "scrobbles": sum(r["n_without"] for r in rows),
+            "items": [dict(r, n_artist=same[r["artist_id"]]) for r in rows[off:off + lim]]}
+
+
+def cleanup_counts(c):
+    """How much is left in every queue."""
+    return {"noalbum": no_album(c, {"limit": 1})["total"], "comp": compilations(c, {"limit": 1})["total"],
+            "dups": {k: len(duplicates(c, k)["groups"]) for k in ("artist", "album", "track")},
+            "mb": {k: mb_missing(c, {"kind": k, "limit": 1})["total"] for k in ("artist", "album", "track")}}
 
 
 def _suggestions_op(c):
@@ -501,20 +538,20 @@ def _original_release(track_id):
     return best[1] if best else None
 
 
-def compilations(c, q):
+def _compilation_rows(c):
     comp = _compilations()
     if not comp:
-        return {"total": 0, "albums": 0, "scrobbles": 0, "with_suggestion": 0, "items": []}
+        return []
     marks = ",".join("?" * len(comp))
     rows = c.execute(
         "SELECT t.id tid, t.name tname, ar.id aid, ar.name artist, al.id alid, al.name alname, COUNT(*) n "
         "FROM scrobbles s JOIN tracks t ON t.id = s.track_id JOIN artists ar ON ar.id = s.artist_id "
         f"JOIN albums al ON al.id = s.album_id WHERE s.album_id IN ({marks}) GROUP BY t.id, al.id "
         "ORDER BY n DESC, ar.name COLLATE NOCASE, t.name COLLATE NOCASE", list(comp)).fetchall()
-    other = {}
+    other, skip = {}, _placeholder_albums(c)
     for tid, al, n in c.execute(f"SELECT track_id, album_id, COUNT(*) FROM scrobbles WHERE album_id IS NOT NULL "
                                 f"AND album_id NOT IN ({marks}) GROUP BY track_id, album_id", list(comp)):
-        if tid not in other or n > other[tid][1]:
+        if al not in skip and (tid not in other or n > other[tid][1]):
             other[tid] = (al, n)
     names = {i: n for i, n in c.execute("SELECT id, name FROM albums")}
     by_artist = _artist_albums(c)
@@ -531,6 +568,11 @@ def compilations(c, q):
                 sug = {"album_id": al, "album": names.get(al) if al else title, "source": "MusicBrainz: original release", "n": None}
         items.append({"track_id": r["tid"], "track": r["tname"], "artist_id": r["aid"], "artist": r["artist"],
                       "album_id": r["alid"], "album": r["alname"], "n": r["n"], "suggestion": sug})
+    return items
+
+
+def compilations(c, q):
+    items = _by_suggestion(_queue("comp", lambda: _compilation_rows(c)), q)
     search = dbmod.fold((q.get("q") or "").strip())
     if search:
         items = [i for i in items if search in dbmod.fold(i["track"]) or search in dbmod.fold(i["artist"])
@@ -708,23 +750,26 @@ def mb_missing(c, q):
     kind = q.get("kind", "artist")
     limit, offset = min(int(q.get("limit") or 50), 200), int(q.get("offset") or 0)
     if kind == "artist":
-        sql = ("SELECT a.id, a.name, NULL artist, COUNT(s.id) n FROM mb.mb_raw r JOIN artists a ON a.id = r.local_id "
+        sql = ("SELECT a.id, a.name, NULL artist, NULL artist_id, COUNT(s.id) n FROM mb.mb_raw r JOIN artists a ON a.id = r.local_id "
                "JOIN scrobbles s ON s.artist_id = a.id WHERE r.kind = 'artist' AND r.status = 'none' GROUP BY a.id")
     elif kind == "album":
-        sql = ("SELECT al.id, al.name, ar.name artist, COUNT(s.id) n FROM mb.mb_raw r JOIN albums al ON al.id = r.local_id "
+        sql = ("SELECT al.id, al.name, ar.name artist, ar.id artist_id, COUNT(s.id) n FROM mb.mb_raw r JOIN albums al ON al.id = r.local_id "
                "JOIN artists ar ON ar.id = al.artist_id JOIN scrobbles s ON s.album_id = al.id "
                "WHERE r.kind = 'album' AND r.status = 'none' GROUP BY al.id")
     elif kind == "track":
-        sql = ("SELECT t.id, t.name, ar.name artist, COUNT(s.id) n FROM mb.mb_raw r JOIN tracks t ON t.id = r.local_id "
+        sql = ("SELECT t.id, t.name, ar.name artist, ar.id artist_id, COUNT(s.id) n FROM mb.mb_raw r JOIN tracks t ON t.id = r.local_id "
                "JOIN artists ar ON ar.id = t.artist_id JOIN scrobbles s ON s.track_id = t.id "
                "WHERE r.kind = 'track' AND r.status = 'none' GROUP BY t.id")
     else:
         raise Bad("unknown kind")
-    total = c.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0]
+    search = dbmod.fold((q.get("q") or "").strip())
+    args = ("%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",)
+    sql = f"SELECT * FROM ({sql}) WHERE fold(name || ' ' || coalesce(artist, '')) LIKE ? ESCAPE '\\'"
+    total = c.execute(f"SELECT COUNT(*) FROM ({sql})", args).fetchone()[0]
     # wrapped: albums / tracks join artists too, so a bare `name` in ORDER BY is ambiguous
     rows = c.execute(f"SELECT x.*, d.status discogs, d.dgtype, d.dgid FROM ({sql}) x "
                      "LEFT JOIN dg.dg_raw d ON d.kind = ? AND d.local_id = x.id "
-                     "ORDER BY x.n DESC, x.name COLLATE NOCASE LIMIT ? OFFSET ?", (kind, limit, offset)).fetchall()
+                     "ORDER BY x.n DESC, x.name COLLATE NOCASE LIMIT ? OFFSET ?", (*args, kind, limit, offset)).fetchall()
     items = []
     for r in rows:   # discogs: what the Discogs fallback made of it (ok | none | ambiguous | None = not asked yet)
         it = dict(r)
@@ -743,7 +788,7 @@ def pick(c, q):
     elif kind in ("album", "track") and q.get("artist_id"):
         table, col = ("albums", "album_id") if kind == "album" else ("tracks", "track_id")
         rows = c.execute(f"SELECT x.id, x.name, NULL artist, COUNT(s.id) n FROM {table} x JOIN scrobbles s ON s.{col} = x.id "
-                         "WHERE x.artist_id = ? AND fold(x.name) LIKE ? ESCAPE '\\' GROUP BY x.id ORDER BY n DESC LIMIT 15",
+                         "WHERE x.artist_id = ? AND fold(x.name) LIKE ? ESCAPE '\\' GROUP BY x.id ORDER BY n DESC LIMIT 60",
                          (int(q["artist_id"]), like))
     else:
         raise Bad("bad picker request")

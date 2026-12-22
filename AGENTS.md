@@ -15,7 +15,7 @@ running. Work through it in order and report real results, never assumed ones.
   musicbrainz.org yourself while the server runs, and never start a second server instance without
   `FOUNDFM_NO_MB=1`. A second instance also needs `FOUNDFM_NO_SPOTIFY=1` (a copied Spotify login would poll and
   rotate the real instance's tokens) and `FOUNDFM_NO_EXT=1`, `FOUNDFM_NO_DISCOGS=1`, `FOUNDFM_NO_DEEZER=1` (no duplicate Deezer / iTunes / Discogs
-  lookups).
+  lookups) and `FOUNDFM_NO_DISCOVERY=1` (no playlist discovery requests).
 - To look entities up again while the server runs, queue them in the server instead of calling MusicBrainz:
   `POST /api/admin/refresh {"kind": "track", "id": N, "bulk": true}` (admin token; bulk requests wait behind the
   user's own **Refresh data** clicks, and the queue lives in memory, so re-queue after a restart).
@@ -55,9 +55,9 @@ Checks (use Python with the `csv` module, not line counting: fields contain comm
 1. Copy the file (do not move it) into the project folder as `recenttracks-<username>.csv`
    (drop the `-<number>` and the `.crdownload`). Keep the original download untouched.
 2. If a library already exists (`data/foundfm.db`), first copy `data/foundfm.db`, `data/ids.db`, `data/edits.db`,
-   `data/spotify.db`, `data/mb.db`, `data/ext.db`, `data/discogs.db` and `data/deezer.db` to a dated folder under `backups/` (git-ignored; README, *Backups*). Never
+   `data/spotify.db`, `data/mb.db`, `data/ext.db`, `data/discogs.db`, `data/deezer.db` and `data/playlists.db` to a dated folder under `backups/` (git-ignored; README, *Backups*). Never
    delete `ids.db` (it keeps entity ids stable for the MusicBrainz data and images) or `spotify.db` (Spotify plays
-   that cannot be fetched again).
+   that cannot be fetched again) or `playlists.db` (it knows which Spotify playlists FoundFM created).
 3. If a CSV with that name already exists, archive the old one before replacing it.
 4. For a first run, create `data/config.json` with the user's `timezone`, `timezone_offset_hours` and optionally
    `contact` (README, *Configuration*). Ask rather than guess the timezone.
@@ -101,7 +101,7 @@ The user requests them at Spotify (Account → Privacy → *Extended streaming h
 
 1. Unzip into a new folder; only `Streaming_History_Audio_*.json` matter (video and podcast files are ignored).
 2. Back up `data/spotify.db` first (section 3).
-3. Import: with the server running, use the **Spotify** page in edit mode (drop the files) or
+3. Import: with the server running, use **Settings → Spotify** (drop the files) or
    `python app/spotify.py import <folder>`; both store the plays and rebuild the library. Importing the same files
    again adds nothing.
 4. Report `added`, `already` (same play already in the CSV or seen live) and `not_counted` (shorter than Last.fm's

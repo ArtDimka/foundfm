@@ -725,6 +725,8 @@ class Handler(BaseHTTPRequestHandler):
                 res = {"token": edits.token()}
             elif p == "/api/admin/no-album":
                 res = {**admin.no_album(c, flat), "ext": ext.status()}
+            elif p == "/api/admin/cleanup-counts":
+                res = admin.cleanup_counts(c)
             elif p == "/api/admin/compilations":
                 res = admin.compilations(c, flat)
             elif p == "/api/admin/sources":
@@ -748,9 +750,9 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/api/admin/playlists/preview":
                 res = {"preview": playlists.preview(flat.get("name", "")), "job": playlists.job()}
             elif p == "/api/admin/spotify/callback":  # the browser comes back from Spotify's login page
-                spotify.callback(flat)  # records its own error; the Spotify page shows it
+                spotify.callback(flat)  # records its own error; the Settings page shows it
                 self.send_response(302)
-                self.send_header("Location", "/#/spotify")
+                self.send_header("Location", "/#/settings")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -794,6 +796,9 @@ class Handler(BaseHTTPRequestHandler):
                 for t in targets:   # what MusicBrainz knows about the new entries (about, genres, lengths, cover)
                     if mb.entry(t["kind"], t["id"])["status"] != "ok":
                         refresh(t["kind"], t["id"])
+                for r in body.get("ops", []):   # a fixed name may be one MusicBrainz knows
+                    if r.get("type") == "rename" and mb.entry(r["kind"], int(r["id"]))["status"] != "ok":
+                        refresh(r["kind"], int(r["id"]))
                 return self.send_json({"ok": True, "ids": ids, "status": status, "seconds": stats["seconds"],
                                        "go": targets[0] if targets else None})
             if p == "/api/admin/mb-lookup":
@@ -808,12 +813,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise admin.Bad(str(e))
                 return self.send_json(sources(kind, int(body["id"])))
             if p == "/api/admin/undo":
-                if not edits.set_undone(int(body["id"]), bool(body.get("undone", True))):
+                ids = [int(i) for i in body.get("ids") or [body["id"]]]
+                if not edits.set_undone(ids, bool(body.get("undone", True))):
                     return self.send_json({"error": "operation not found"}, 404)
                 stats = edits.rebuild()
-                return self.send_json({"ok": True, "status": stats["op_status"].get(int(body["id"])), "seconds": stats["seconds"]})
+                return self.send_json({"ok": True, "status": stats["op_status"].get(ids[0]), "seconds": stats["seconds"]})
             if p == "/api/admin/dismiss":
-                edits.dismiss(body["kind"], body["gkey"])
+                edits.dismiss(body["kind"], body["gkey"], bool(body.get("back")))
                 return self.send_json({"ok": True})
             if p == "/api/admin/image":
                 data = admin.download_image(body["url"]) if body is not None else raw

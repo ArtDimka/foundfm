@@ -303,6 +303,22 @@ class ExternalVotes(Base):
         c.close()
         self.assertEqual([it["t"] for it in op[1]["items"]], ["awake and alive"])  # the lone iTunes hit is left out
 
+    def test_placeholder_album_names_are_not_suggested(self):
+        self.ROWS = self.ROWS + [(940, "Band", "Other", "Song"), (930, "Band", "", "Song"),
+                                 (920, "Band", "Other Side", "Tune"), (910, "Band", "", "Tune")]
+        self.setUp_csv()
+        self.build()
+
+        def suggested():
+            c = db.connect()
+            try:
+                return {r["track"]: r["suggestion"] and r["suggestion"]["album"] for r in admin._suggestion_rows(c)}
+            finally:
+                c.close()
+        self.assertEqual((suggested()["Song"], suggested()["Tune"]), (None, "Other Side"))
+        self.store_mb("album", self.ids("albums")["Other"], {"title": "Other"})   # a real album of that name
+        self.assertEqual(suggested()["Song"], "Other")
+
     def test_deezer_and_itunes_parsing(self):
         dz = {"data": [{"title": "Hero (Remastered)", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 1}},
                        {"title": "Hero", "artist": {"name": "Artist A"}, "album": {"title": "Awake", "id": 2}, "isrc": "X"}]}

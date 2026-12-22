@@ -37,10 +37,10 @@ def add(ops):
     """ops: [(type, payload dict, label)] -> list of new op ids."""
     with _lock:
         c = _c()
-        ids = []
+        ids, now = [], int(time.time())   # one time for the whole batch: the history shows it as one entry
         for typ, payload, label in ops:
             cur = c.execute("INSERT INTO ops(ts, type, payload, label) VALUES (?,?,?,?)",
-                            (int(time.time()), typ, json.dumps(payload, ensure_ascii=False), label))
+                            (now, typ, json.dumps(payload, ensure_ascii=False), label))
             ids.append(cur.lastrowid)
         c.commit()
         c.close()
@@ -62,23 +62,26 @@ def active():
 def history():
     c = _c()
     rows = [{"id": r["id"], "ts": r["ts"], "type": r["type"], "label": r["label"], "undone": bool(r["undone"]),
-             "status": r["status"]} for r in c.execute("SELECT * FROM ops ORDER BY id DESC LIMIT 500")]
+             "status": r["status"]} for r in c.execute("SELECT * FROM ops ORDER BY id DESC LIMIT 5000")]
     c.close()
     return rows
 
 
-def set_undone(op_id, flag):
+def set_undone(op_ids, flag):
+    """One op id or several -> how many exist. The caller rebuilds once."""
+    ids = [op_ids] if isinstance(op_ids, int) else list(op_ids)
     with _lock:
         c = _c()
-        n = c.execute("UPDATE ops SET undone = ? WHERE id = ?", (1 if flag else 0, op_id)).rowcount
+        n = sum(c.execute("UPDATE ops SET undone = ? WHERE id = ?", (1 if flag else 0, i)).rowcount for i in ids)
         c.commit()
         c.close()
     return n
 
 
-def dismiss(kind, gkey):
+def dismiss(kind, gkey, back=False):
     c = _c()
-    c.execute("INSERT OR IGNORE INTO dismissed VALUES (?,?)", (kind, gkey))
+    c.execute("DELETE FROM dismissed WHERE kind = ? AND gkey = ?" if back else "INSERT OR IGNORE INTO dismissed VALUES (?,?)",
+              (kind, gkey))
     c.commit()
     c.close()
 

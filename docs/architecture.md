@@ -66,7 +66,8 @@ Do not delete `ids.db` unless you also discard `mb.db` and `data/img/`.
 ## Read API (`app/server.py`)
 
 `/api/summary`, `/api/period`, `/api/top`, `/api/scrobbles`, `/api/timeline`, `/api/heatmap`, `/api/dist`,
-`/api/years`, `/api/search`, `/api/genres`, `/api/mb`, `/api/artist|album|track/<id>`, `/img/<kind>/<id>`.
+`/api/years`, `/api/search`, `/api/genres`, `/api/mb`, `/api/artist|album|track/<id>`, `/img/<kind>/<id>`,
+`/img/deezer/<album id>`.
 Period filters are `from` / `to` Unix timestamps; `artist_id` / `album_id` / `track_id` narrow any of them
 (`/api/top?type=albums&artist_id=…` is the per-artist album list). Per-day and per-hour statistics use the configured
 fixed offset.
@@ -104,7 +105,7 @@ Reads are checked against the `Host` header (DNS-rebinding guard). Writes also n
 token lives in `data/admin.token` and is served to same-origin JavaScript by `GET /api/admin/token`.
 
 `POST ops`, `undo`, `dismiss`, `image`, `image-reset`, `refresh`, `mb-lookup`, `discogs-link`; `GET no-album`, `compilations`,
-`duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
+`cleanup-counts`, `duplicates`, `mb-missing`, `pick`, `history`, `sources`, `mb-lookup`, `track-totals`.
 
 `GET track-totals?ids=1,2,3` returns the scrobble count of every listed track (all time) for the bulk-delete
 confirmation. The UI keeps the marked track ids in `DEL` (`admin.js`) across page changes and sends one `hide` op
@@ -131,14 +132,16 @@ the harvest is done; the in-flight job is never interrupted. Refreshed images ov
 a MusicBrainz refresh that finds nothing keeps the earlier answer (only `checked_at` moves). `{bulk: true}` queues a
 MusicBrainz-only refresh behind all manual ones (for scripts that re-check many entities); `/api/mb` `queued` counts
 both queues.
-The Spotify routes are listed under [Spotify](#spotify-appspotifypy).
+The Spotify routes are listed under [Spotify](#spotify-appspotifypy), the playlist routes under
+[Playlists](#playlists-appplaylistspy).
 
 Clean-up queues:
 
 - **no-album**: per track, scrobbles with and without album; the suggestion is the track's most common album from
   its other scrobbles, else a vote between a MusicBrainz tracklist of one of the artist's albums that contains the
   title, Deezer and iTunes (see [Deezer / iTunes](#deezer--itunes-appextpy)). Only `strong` suggestions go into
-  `apply_suggestions` (**Apply all**).
+  `apply_suggestions` (**Accept all sure ones**). Placeholder names ("Other", "Unknown Album": `_placeholder_albums`) are
+  never suggested unless MusicBrainz knows that album.
 - **compilations**: tracks filed under an album whose MusicBrainz release group has the secondary type Compilation.
   The suggestion is the track's most common non-compilation album, else the earliest ordinary Album (then EP, then
   Single) among the recording's releases. Applying sends `set_album` with `from_album_id`, so only the scrobbles
@@ -151,10 +154,16 @@ Clean-up queues:
   top and becomes the preselected `pick`, unless its name carries such a tag. Entities whose `mb_raw` row has the same
   MBID (status ok) form "same MusicBrainz entry" groups (`_mbids`). The cache is keyed by the mtime of both
   `foundfm.db` and `mb.db`, so these groups appear as lookups finish. Dismissed groups are remembered. The UI
-  collects marked groups and sends all their `merge` ops in one `POST ops` (one rebuild, one undo); it refuses to mark
-  two groups that share a member, since merging both at once would chain.
+  refuses to mark two merges that share a name, since making both at once would chain.
 - **mb-missing**: artists, albums or tracks whose MusicBrainz lookup returned nothing, by play count, with what the
   Discogs fallback made of each (`discogs`: `ok`, `none`, `ambiguous` or null = not asked).
+
+The page collects changes from all queues in `STAGE` (`cleanup.js`, kept in localStorage) and sends them in one `POST ops`:
+renames, then `set_album` (joined per album), then merges of tracks, albums and artists, so no operation refers to a name
+an earlier one merged away. Operations of one request share their `ts`, which is how the history groups them; `POST undo`
+takes `ids` and rebuilds once. `no_album` and `compilations` rows are cached for `ROWS_SECONDS`, so search and paging do not
+compute them again; `GET cleanup-counts` has what is left in each queue. `POST dismiss {back: true}` shows a group again. After a
+rename the entry is looked up again when MusicBrainz had nothing for it.
 
 ## MusicBrainz worker (`app/mb.py`)
 
@@ -208,7 +217,7 @@ iTunes Search (`entity=song`, `country=ru` for Cyrillic artists, Various Artists
 `releaseDate` wins). A hit needs the same artist and the same title after dropping "feat." and edition tags. Results
 (hit or none) go to `data/ext.db` `hits(track_id, source, status, album, …)`, so each track is asked once; 403 / 429 /
 503 back off two minutes. `admin._suggestion_rows` turns MusicBrainz tracklist, Deezer and iTunes into votes keyed by
-`album_key`; two votes (or MusicBrainz alone, as before) make a strong suggestion that **Apply all** may use.
+`album_key`; two votes (or MusicBrainz alone, as before) make a strong suggestion that **Accept all sure ones** may use.
 `FOUNDFM_NO_EXT=1` turns it off.
 
 ## Discogs fallback (`app/discogs.py`)
@@ -288,7 +297,7 @@ Raw plays live in `data/spotify.db` and are never rewritten by a rebuild:
 
 Login is OAuth Authorization Code with PKCE (S256), so there is no client secret. `connect_url` keeps the verifier in
 memory per `state` (single use, 10 minutes); `GET /api/admin/spotify/callback` exchanges the code and redirects to
-`#/spotify`. Tokens are in `data/spotify.token.json` (mode 0600 where the OS supports it) and are refreshed when they
+`#/settings`. Tokens are in `data/spotify.token.json` (mode 0600 where the OS supports it) and are refreshed when they
 expire or when the API answers 401. A refresh answered with `invalid_grant` drops the token (connect again).
 
 The poller is one daemon thread like the MusicBrainz worker: `GET /me/player/recently-played?limit=50&after=<cursor>`,
@@ -398,8 +407,8 @@ defaults, Spotify readiness, job), `GET playlists/preview?name=`; `POST playlist
 ## Frontend (`app/static`)
 
 Plain JavaScript, hash routing, no framework or build. `app.js` renders the pages and exposes `window.FFM`;
-`admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`);
-`controls.js` has the form controls (stepper, segments, date picker, artist / genre picker): each keeps its value in an
+`admin.js` adds edit mode, its dialogs and the Spotify section of Settings (`FFM_ADMIN`); `cleanup.js` adds the Clean-up and
+History pages (`FFM_PAGES`); `controls.js` has the form controls (stepper, segments, date picker, artist / genre picker): each keeps its value in an
 `<input data-k>` and sends `change`, so a page reads the form without knowing the control. `playlists.js` adds the Playlists page the same way (the rule form shows the history or discover groups by
 `data-mode`; beside it the preview with its actions, one of them accented: the next step). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
@@ -429,19 +438,20 @@ the accent (`--h1`…`--h7`): `shades` ranks cells, `barShade` goes by the share
 The artist, album and track pages (`artistPage`, `albumPage`, `trackPage`) share the top block with the cover, facts and history
 chart (`entityTop`; `drawHistory` redraws it with the width); below, three columns end with About. A track's main column has its
 albums (with the scrobbles that have none) and the artist's top tracks with this one marked (`tlRow`). The Scrobbles page (`dayList`) has one block per day with the day's total from `/api/heatmap`.
-Settings (`pSettings`) live in the browser's localStorage; `body.noplay` hides every play button.
+Settings (`pSettings`) and everything chosen on the pages (`saved`: views, tabs, chart style, playlist rule
+drafts, clean-up marks) live in the browser's localStorage, keys `ffm.*`; the place in a list is kept in sessionStorage for a
+reload. `body.noplay` hides every play button. `barChart` with `wave` draws a monotone cubic line (`waveShape`).
 
 The overview (`pOverview`) uses the full width. `drawOverview()` runs after the page is in the DOM and whenever its width
 changes: it draws the chart (`barChart` with `fit`, real pixels) or the calendar (`calendar`, days from `calSpan`: the chosen year, else the last 52 weeks), and shows as many
 artists and albums as fit one row (`.ov-rail`; hidden ones load no image). In a card or row the name's link covers the whole box; the other controls sit above it.
 
 Layout: list
-rows hide their extra columns (and the column heads) below 980 px, clean-up rows become two-line cards, history rows
-stack the date under the label. The yearly chart fills years without scrobbles (`yearAxis`) and caps bar width.
+rows hide their extra columns (and the column heads) below 980 px, clean-up rows become two-line cards on a phone. The yearly chart fills years without scrobbles (`yearAxis`) and caps bar width.
 
 In edit mode the entity header (`entityBar`) has Rename, Merge into…, Set album… (tracks), Change image (artists,
 albums) and **Replace from MusicBrainz…** (`relinkDialog`: paste a link, wait while the lookup runs, check the preview,
 Replace), for artists and albums without a MusicBrainz match **Link Discogs page…** (`discogsDialog`) when Discogs
 is on, and ends with the source labels from `GET /api/admin/sources` and the
-**Refresh data** button; while anything is queued the labels poll every 3 s and the page reloads (with a fresh image
+**Refresh data** button; while anything is queued the labels poll every 2 s and the page reloads (with a fresh image
 URL) once the refresh is stored.

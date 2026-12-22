@@ -105,6 +105,7 @@ function drawCal() {
 /* ---------------------------------------------------------------- artists and genres */
 const ids = new Map();   // artist name -> library id
 const learn = o => Object.entries(o).forEach(([n, i]) => ids.set(low(n), i));
+const known = names => Object.fromEntries(names.filter(n => ids.has(low(n))).map(n => [n, ids.get(low(n))]));
 const face = (name, size) => (ids.has(low(name)) ? F.art('artist', ids.get(low(name)), name, 'round', size)
   : `<div class="art round" style="--h:20;--s:${size}px"><span class="ini">${esc(name.trim().slice(0, 1).toUpperCase())}</span></div>`);
 const tokens = (k, values, { kind, other = '', free = false }) => `<div class="fc-tok ${kind}" data-kind="${kind}" data-other="${other}" ${free ? 'data-free' : ''}><div class="fc-vals${values.length ? '' : ' empty'}">${vals(values, kind)}</div><input type="hidden" data-k="${k}" value="${esc(JSON.stringify(values))}"></div>`;
@@ -205,5 +206,5 @@ document.addEventListener('click', e => {
   drawCal();
 });
 
-window.FFM_FORM = { num, seg, toggles, date, tokens, learn, values, hostOf, toggle, setDate };
+window.FFM_FORM = { num, seg, toggles, date, tokens, learn, known, values, hostOf, toggle, setDate };
 })();

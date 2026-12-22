@@ -22,7 +22,7 @@ const clean = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => 
 
 // Answers computed from the whole library are kept for a minute: going back to a page, or re-rendering it when edit mode
 // changes, asks nothing. Emptied by every edit and by a new scrobble (`forget`). Pages must not change these objects.
-const KEEP = /^\/api\/(summary|years|period|top|timeline|scrobbles|genres|heatmap|dist|admin\/(no-album|compilations|duplicates|mb-missing))$/;
+const KEEP = /^\/api\/(summary|years|period|top|timeline|scrobbles|genres|heatmap|dist|admin\/(no-album|compilations|duplicates|mb-missing|cleanup-counts|history))$/;
 const KEEP_MS = 60000;
 let answers = new Map();
 const forget = () => { answers = new Map(); };
@@ -44,6 +44,12 @@ function api(path, params, { fresh = false } = {}) {
 
 let S = null;          // /api/summary
 let YEARS = [];        // /api/years items
+
+// what the user chose on the pages, kept in this browser
+const saved = {
+  get(k, def) { try { const v = localStorage.getItem('ffm.' + k); return v === null ? def : JSON.parse(v); } catch { return def; } },
+  set(k, v) { try { localStorage.setItem('ffm.' + k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
 
 /* ---------------------------------------------------------------- period */
 const PERIODS = [['7d', '7D', 7], ['1m', '1M', 30], ['3m', '3M', 91], ['6m', '6M', 182], ['12m', '12M', 365], ['all', 'All', 0]];
@@ -149,7 +155,7 @@ function axisLabel(k, unit) {
   const [, m, d] = k.split('-'); return `${+d} ${MON[+m - 1]}`;
 }
 // fit: W and h are the real pixels of the container, so labels are spaced by width and long month axes carry years only
-function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false } = {}) {
+function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false, wave = false } = {}) {
   if (!items.length) return '<div class="muted" style="padding:30px 0;text-align:center">No scrobbles in this period</div>';
   const L = fit ? 40 : 44, R = fit ? 0 : 6, B = 22, T = 8, pw = W - L - R, ph = h - B - T;
   const max = Math.max(...items.map(i => i.c), 1), step = Math.max(1, niceStep(max)), top = Math.ceil(max / step) * step;
@@ -163,16 +169,29 @@ function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles'
   const every = fit ? Math.max(1, Math.ceil((unit === 'raw' ? 26 : unit === 'year' ? 44 : 64) / bw)) : Math.max(1, Math.ceil(n / 9));
   const yearStep = Math.max(1, Math.ceil(44 / (bw * 12)));
   let bars = '', xs = '';
+  wave = wave && n > 1;
+  const pts = items.map((it, i) => [L + (i + .5) * bw, T + ph - (it.c / top) * ph]);
   items.forEach((it, i) => {
     const x = L + i * bw, bh = (it.c / top) * ph, tip = `<b>${fmt(it.c)}</b> ${noun} · ${keyLabel(it.k, unit)}`;
     // a chart with a handful of slots must not turn into one wall of colour: bars are at most 56 units wide, centred in their slot
     const bwid = Math.max(Math.min(bw - gap, 56), 1);
-    if (it.c > 0) bars += `<rect class="b ${barShade(it.c, max)}" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
+    if (it.c > 0 && !wave) bars += `<rect class="b ${barShade(it.c, max)}" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
     bars += `<rect class="hit" ${link ? `data-go="${esc(link(it))}" style="cursor:pointer"` : ''} data-tip="${esc(tip)}" x="${x}" y="${T}" width="${bw}" height="${ph}"/>`;
+    if (wave) bars += `<circle class="dot" cx="${pts[i][0]}" cy="${pts[i][1]}" r="4.5"/>`;
     const label = years ? (it.k.endsWith('-01') && +it.k.slice(0, 4) % yearStep === 0 ? it.k.slice(0, 4) : '') : i % every === 0 ? axisLabel(it.k, unit) : '';
     if (label) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(label)}</text>`;
   });
-  return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Bar chart">${g}${bars}${xs}</svg>`;
+  return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="${wave ? 'Line' : 'Bar'} chart">${g}${wave ? waveShape(pts, T + ph - (max / top) * ph, T + ph) : ''}${bars}${xs}</svg>`;
+}
+// a smooth line through the points that never swings past them (monotone cubic), so it stays above zero and under the peak;
+// its colour goes by height, in the shades of the bars
+function waveShape(p, peak, zero) {
+  const n = p.length, dx = p[1][0] - p[0][0], d = p.slice(1).map((q, i) => (q[1] - p[i][1]) / dx);
+  const m = p.map((_, i) => (i === 0 ? d[0] : i === n - 1 ? d[n - 2] : d[i - 1] * d[i] <= 0 ? 0 : 2 * d[i - 1] * d[i] / (d[i - 1] + d[i])));
+  const r = v => Math.round(v * 10) / 10;
+  const line = `M${r(p[0][0])} ${r(p[0][1])}` + p.slice(1).map((q, i) => `C${r(p[i][0] + dx / 3)} ${r(p[i][1] + m[i] * dx / 3)} ${r(q[0] - dx / 3)} ${r(q[1] - m[i + 1] * dx / 3)} ${r(q[0])} ${r(q[1])}`).join('');
+  const fade = (id, o) => `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${peak}" y2="${zero}">${[7, 6, 5, 4, 3].map((s, i) => `<stop offset="${i / 4}" style="stop-color:var(--h${s});stop-opacity:${o(i / 4)}"/>`).join('')}</linearGradient>`;
+  return `<defs>${fade('wvl', () => 1)}${fade('wvf', t => r(.5 - t * .4))}</defs><path d="${line}L${r(p[n - 1][0])} ${zero}L${r(p[0][0])} ${zero}z" fill="url(#wvf)"/><path class="wave" d="${line}" stroke="url(#wvl)"/>`;
 }
 
 /* tooltip + click-through on charts */
@@ -284,7 +303,7 @@ const playLink = (cls, kind, name, artist) => `<a class="${cls}" href="https://o
 /* the overview's sized parts (chart, calendar, artist / album rails) are drawn after the page is in the DOM and
    again whenever its width changes */
 const WEEKS = 52, ROWS = 8;
-let OV = null, ovView = 'chart';
+let OV = null, ovView = saved.get('overview', 'chart');
 // a calendar's days as UTC midnights of the local dates; start = the Monday its first column begins with
 const mondayOf = t => t - (new Date(t * 1000).getUTCDay() + 6) % 7 * DAY;
 const spanOf = (first, last) => { const start = mondayOf(first); return { start, first, last, weeks: Math.floor((last - start) / DAY / 7) + 1 }; };
@@ -426,13 +445,13 @@ function drawOverview() {
   if (!chart || !OV) return;
   document.querySelectorAll('#ovtabs button').forEach(b => b.classList.toggle('on', b.dataset.v === ovView));
   chart.hidden = ovView !== 'chart'; cal.hidden = ovView !== 'cal';
-  if (!chart.hidden) chart.innerHTML = barChart(OV.tl, { unit: OV.unit, W: chart.clientWidth, h: chart.clientHeight, fit: true });
+  if (!chart.hidden) chart.innerHTML = barChart(OV.tl, { unit: OV.unit, W: chart.clientWidth, h: chart.clientHeight, fit: true, wave: saved.get('chart', 'bars') === 'wave' });
   else { const box = $('.ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight, OV.span, OV.heat); }
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('#ovtabs button'), st = e.target.closest('#sttabs button');
-  if (b) { ovView = b.dataset.v; drawOverview(); }
-  if (st) { stView = st.dataset.v; drawStats(); }
+  if (b) { ovView = b.dataset.v; saved.set('overview', ovView); drawOverview(); }
+  if (st) { stView = st.dataset.v; saved.set('stats', stView); drawStats(); }
 });
 const drawPage = () => { fitRails(); drawOverview(); drawHistory(); drawStats(); };
 let ovWidth = 0;
@@ -519,7 +538,7 @@ async function pScrobbles(token, query, keep) {
     ${listBox(view)}`;
 }
 
-let heatYear = null, stView = 'years', ST = null;
+let heatYear = saved.get('statsyear', null), stView = saved.get('stats', 'years'), ST = null;
 // every year between the first and the last, so a year without scrobbles is an empty slot and not a missing one
 function yearAxis(items) {
   const by = new Map(items.map(y => [y.year, y.scrobbles]));
@@ -529,7 +548,7 @@ function yearAxis(items) {
 }
 async function pStats(token) {
   const r = periodRange(), pr = { from: r.from, to: r.to };
-  heatYear = heatYear || YEARS[YEARS.length - 1].year;
+  if (!YEARS.some(y => y.year === heatYear)) heatYear = YEARS[YEARS.length - 1].year;
   const [yrs, dist, heat, gen] = await Promise.all([api('/api/years'), api('/api/dist', pr), api('/api/heatmap', { year: heatYear }), api('/api/genres', { ...pr, limit: 15 })]);
   if (token !== tokenNow) return null;
   ST = { years: yearAxis(yrs.items), heat: heat.days, span: yearSpan(heatYear) };
@@ -620,7 +639,7 @@ async function pEntity(kind, id, token) {
 }
 
 /* album page: the release's tracklist (MusicBrainz, else Discogs, else Deezer) merged with the scrobbles; played tracks lit, never played dimmed */
-let ALB = null, albSort = 'album', HIST = [];
+let ALB = null, albSort = saved.get('albumsort', 'album'), HIST = [];
 // the block on top of an artist's, album's or track's page: cover, facts, listening history (drawn by drawHistory)
 function entityTop(kind, e, by, facts, edit) {
   return `<section class="al-top">
@@ -663,7 +682,6 @@ async function trackPage(e, recent, top, token) {
       ${aboutBlock('track', e.mb)}</div>`;
 }
 function albumPage(e, recent, top) {
-  if (ALB?.id !== e.id) albSort = 'album';
   ALB = e;
   // everything here has this cover, artist and album, so a scrobble is its track and time
   const rec = recent.map(it => recentRow(it, 'rc', `<b class="t">${link('track', it.track_id, it.track)}</b>`, fdt(it.ts))).join('');
@@ -707,7 +725,7 @@ function albumTracks() {
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('#albsort button');
-  if (b && ALB) { albSort = b.dataset.as; $('#albtracks').innerHTML = albumTracks(); }
+  if (b && ALB) { albSort = b.dataset.as; saved.set('albumsort', albSort); $('#albtracks').innerHTML = albumTracks(); }
 });
 
 /* ---------------------------------------------------------------- search */
@@ -731,12 +749,17 @@ gr.addEventListener('click', hideResults);
 document.addEventListener('keydown', e => { if (e.key === '/' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); gs.focus(); } });
 
 /* ---------------------------------------------------------------- settings (kept in this browser) */
-const playOn = () => { try { return localStorage.getItem('ffm.play') !== '0'; } catch { return true; } };
+const playOn = () => { try { return localStorage.getItem('ffm.play') === '1'; } catch { return false; } };
 const applyPlay = () => document.body.classList.toggle('noplay', !playOn());
 applyPlay();
-const pSettings = () => `<label class="set"><input type="checkbox" id="setplay" ${playOn() ? 'checked' : ''}><span><b>Display Play Buttons</b>
-  <i>On artists, albums, tracks and the last scrobble. A play button finds the music in Spotify, in a new tab.</i></span></label>`;
+const pSettings = async () => `<div class="sett"><section><h2>Overview</h2>
+  <div class="sett-r"><span><b>Chart style</b><i>How the scrobbles over time are drawn.</i></span>${FFM_FORM.seg('chart', saved.get('chart', 'bars'), [['bars', 'Bars'], ['wave', 'Wave']], 'Chart style')}</div></section>
+  <section><h2>Playback</h2>
+  <label class="set sw"><input type="checkbox" class="fc-sw" id="setplay" ${playOn() ? 'checked' : ''}><span><b>Display Play Buttons</b>
+  <i>On artists, albums, tracks and the last scrobble. A play button finds the music in Spotify, in a new tab.</i></span></label></section>
+  <section id="spotify">${await FFM_ADMIN.spotifyHtml()}</section></div>`;
 document.addEventListener('change', e => {
+  if (e.target.matches('.sett [data-k="chart"]')) saved.set('chart', e.target.value);
   if (e.target.id !== 'setplay') return;
   try { localStorage.setItem('ffm.play', e.target.checked ? '1' : '0'); } catch { /* private mode */ }
   applyPlay();
@@ -754,6 +777,7 @@ async function route() {
   const query = new URLSearchParams(qs || '');
   const seg = path.split('/').filter(Boolean);
   const page = seg[0] || 'overview';
+  if (page === 'spotify') return location.replace('#/settings');   // its old address
   document.title = 'FoundFM';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.nav === (['artist', 'album', 'track'].includes(page) ? SING_INV[page] : page)));
   const navOn = $('#nav a.on'), nav = $('#nav');
@@ -765,14 +789,14 @@ async function route() {
     if (page === 'overview') html = await pOverview(token);
     else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token, query, keep);
     else if (page === 'scrobbles') html = await pScrobbles(token, query, keep);
-    else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); stView = 'cal'; keepScroll = true; history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
+    else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); stView = 'cal'; saved.set('statsyear', heatYear); saved.set('stats', stView); keepScroll = true; history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
     else if (['artist', 'album', 'track'].includes(page)) html = await pEntity(page, +seg[1], token);
-    else if (page === 'settings') html = pSettings();
+    else if (page === 'settings') html = await pSettings();
     else if (window.FFM_PAGES && FFM_PAGES[page]) html = await FFM_PAGES[page](token, query);
     else html = '<div class="err">Page not found</div>';
     if (html === null || token !== tokenNow) return;
     app.innerHTML = html;
-    app.classList.toggle('wide', ['overview', 'stats', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track', 'playlists'].includes(page));
+    app.classList.toggle('wide', ['overview', 'stats', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track', 'playlists', 'cleanup', 'history'].includes(page));
     drawPage();
     hookImages(app);
     window.FFM_ADMIN?.afterRender?.(page, query);
@@ -785,7 +809,7 @@ async function route() {
 }
 const SING_INV = { artist: 'artists', album: 'albums', track: 'tracks' };
 function bindStats() {
-  document.querySelectorAll('#hy button').forEach(b => b.onclick = () => { heatYear = +b.dataset.y; rerender(); });
+  document.querySelectorAll('#hy button').forEach(b => b.onclick = () => { heatYear = +b.dataset.y; saved.set('statsyear', heatYear); rerender(); });
   document.querySelectorAll('[data-year]').forEach(a => a.onclick = () => { period = 'y' + a.dataset.year; try { localStorage.setItem('ffm.period', period); } catch { /* ignore */ } });
 }
 async function reload(goto) {
@@ -794,8 +818,9 @@ async function reload(goto) {
   lastCard();
   if (goto && location.hash !== goto) location.hash = goto; else await rerender();
 }
-window.FFM = { api, esc, fmt, link, sec, art, hookImages, PLAY, route: () => route(), rerender, forget, reload, bumpImg, tz: () => TZ };
+window.FFM = { saved, api, esc, fmt, link, sec, art, hookImages, PLAY, route: () => route(), rerender, forget, reload, bumpImg, tz: () => TZ };
 addEventListener('hashchange', route);
+addEventListener('pagehide', () => { try { sessionStorage.setItem('ffm.place', JSON.stringify({ hash: location.hash, y: scrollY, q: listState.q, page: listState.page })); } catch { /* ignore */ } });
 
 /* the sidebar's last scrobble; a newer one also moves the periods, which are counted back from it */
 async function lastCard() {
@@ -826,7 +851,14 @@ async function lastCard() {
       $('#foot').textContent = `Library built from ${S.source} · ${fmt(S.total)} scrobbles · times shown in ${S.tz} · artwork from Deezer, cached on this machine${m}`;
     };
     foot(); lastCard(); setInterval(() => { foot(); lastCard(); }, 30000);
-    route();
+    // a reload stays on the same list page and at the same place
+    let was = null;
+    try { was = JSON.parse(sessionStorage.getItem('ffm.place')); } catch { /* ignore */ }
+    history.scrollRestoration = 'manual';
+    if (was?.hash !== location.hash) return route();
+    Object.assign(listState, { q: was.q, page: was.page });
+    await rerender();
+    scrollTo({ top: was.y });
   } catch (e) {
     app.innerHTML = `<div class="err">Can't reach the FoundFM API: ${esc(e.message)}</div>`;
   }

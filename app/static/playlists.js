@@ -7,7 +7,9 @@ const { esc, fmt } = F;
 const $ = (s, el = document) => el.querySelector(s);
 const DAY = 86400;
 let OV = null, CUR = '', poll = null;
-const DRAFT = new Map();   // builder name ('' = the new one) -> { title, name, rules } changed and not saved yet
+const DRAFT = new Map(F.saved.get('plrules', []));   // builder name ('' = the new one) -> { title, name, rules } changed and not saved yet
+const keepDrafts = () => F.saved.set('plrules', [...DRAFT]);
+const drop = name => { DRAFT.delete(name); keepDrafts(); };
 
 const when = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 const ymd = ts => ts ? new Date(ts * 1000).toISOString().slice(0, 10) : '';
@@ -82,7 +84,7 @@ function readForm(form) {
 function spotifyNote(sp) {
   if (sp.save) return '';
   if (sp.scopes_missing?.length && sp.search) return `<div class="pl-note warn"><span><b>Reconnect Spotify</b> to save playlists. Your login is from before the playlist builder and lacks: ${esc(sp.scopes_missing.join(', '))}. Scrobbling keeps working meanwhile.</span><button class="pri" data-ad="sp-on">Reconnect Spotify</button></div>`;
-  return `<div class="pl-note"><span>${esc(sp.why || 'Spotify is not connected')}: previews still work, saving needs <a href="#/spotify">Spotify</a>.</span></div>`;
+  return `<div class="pl-note"><span>${esc(sp.why || 'Spotify is not connected')}: previews still work, saving needs <a href="#/settings">Spotify</a>.</span></div>`;
 }
 
 const listenUrl = t => `https://open.spotify.com/${t.uri ? 'track/' + t.uri.split(':').pop() : `search/${encodeURIComponent(`${t.artist} ${t.track}`)}/tracks`}`;
@@ -115,12 +117,14 @@ const jobText = j => { const m = Math.floor((Date.now() / 1000 - j.started) / 60
 async function page(token, q) {
   OV = await F.api('/api/admin/playlists');
   const bs = OV.builders;
-  const cur = q.get('b') === 'new' ? null : bs.find(b => b.name === q.get('b')) || bs[0];
+  const cur = q.get('b') === 'new' ? null : bs.find(b => b.name === (q.get('b') || F.saved.get('builder'))) || bs[0];
+  if (cur) F.saved.set('builder', cur.name);
   const tabs = bs.map(b => `<a class="segb ${cur && b.name === cur.name ? 'on' : ''}" href="#/playlists?b=${encodeURIComponent(b.name)}">${esc(b.title)}</a>`).join('')
     + `<a class="segb ${cur ? '' : 'on'}" href="#/playlists?b=new">+ New</a>`;
   const b = cur || { name: '', title: '', rules: { ...OV.defaults }, template: false };
   CUR = b.name;
   C.learn(OV.artists);
+  C.learn(DRAFT.get(CUR)?.artists || {});
   const draft = DRAFT.get(CUR), r = draft?.rules || b.rules, title = draft ? draft.title : b.title;
   const p = cur ? (await F.api('/api/admin/playlists/preview', { name: cur.name })).preview : null;
   const sp = OV.spotify, job = OV.job.running ? OV.job : null, mine = job && cur && job.name === cur.name;
@@ -184,10 +188,12 @@ function markLeft() {
 }
 function touched() {
   const f = $('#pl-form');
-  DRAFT.set(CUR, { title: $('#plf-title', f).value, name: $('#plf-name', f)?.value, rules: readForm(f) });
+  const rules = readForm(f);
+  DRAFT.set(CUR, { title: $('#plf-title', f).value, name: $('#plf-name', f)?.value, rules, artists: C.known([...rules.artists, ...rules.exclude_artists]) });
+  keepDrafts();
   f.classList.add('dirty');
 }
-const curName = () => new URLSearchParams(location.hash.split('?')[1] || '').get('b') || OV?.builders[0]?.name;
+const curName = () => CUR;
 
 const H = {
   async 'save-rules'() {
@@ -196,7 +202,7 @@ const H = {
     const name = isNew ? $('#plf-name', f).value.trim() : curName();
     try {
       const b = await A.post('/api/admin/playlists/put', { name, title: $('#plf-title', f).value, rules: readForm(f) });
-      DRAFT.delete(isNew ? '' : name);
+      drop(isNew ? '' : name);
       A.toast(isNew ? 'Builder created' : 'Rules saved', { ms: 3000 });
       if (isNew) location.hash = `#/playlists?b=${encodeURIComponent(b.name)}`; else await F.rerender();
       return b;
@@ -217,7 +223,7 @@ const H = {
     } catch (e) { done(); A.toast(esc(e.message), { warn: true }); }
   },
   leave(btn) { C.toggle(C.hostOf('exclude_artists'), btn.closest('.plr').dataset.artist); },
-  discard() { DRAFT.delete(CUR); F.rerender(); },
+  discard() { drop(CUR); F.rerender(); },
   delete() {
     const b = OV.builders.find(x => x.name === curName());
     if (!b) return;
@@ -225,7 +231,7 @@ const H = {
       { label: 'Cancel', onClick: ({ close }) => close() },
       { label: b.template ? 'Reset' : 'Delete', cls: 'danger', onClick: async ({ close }) => {
         close();
-        try { await A.post('/api/admin/playlists/delete', { name: b.name }); DRAFT.delete(b.name); location.hash = b.template ? `#/playlists?b=${b.name}` : '#/playlists'; F.route(); }
+        try { await A.post('/api/admin/playlists/delete', { name: b.name }); drop(b.name); location.hash = b.template ? `#/playlists?b=${b.name}` : '#/playlists'; F.route(); }
         catch (e) { A.toast(esc(e.message), { warn: true }); }
       } },
     ]);

@@ -4,7 +4,7 @@ A private, local **scrobbler, viewer and editor** for your listening history: yo
 you play on Spotify from now on.
 
 Last.fm still stores everything you ever listened to, but since December 2026 getting it back out through the
-API needs a Pro subscription. FoundFM does three things on your own machine:
+API needs a Pro subscription. FoundFM does four things on your own machine:
 
 - **Keeps your history.** It takes a CSV export of your Last.fm scrobbles and turns it into a fast, Last.fm-style
   web app: charts, top lists, calendar heatmap, artist / album / track pages, MusicBrainz details and artwork.
@@ -21,7 +21,7 @@ API needs a Pro subscription. FoundFM does three things on your own machine:
 
 - Zero dependencies: Python standard library, SQLite, plain JavaScript. No build step, no Docker.
 - Everything stays on your machine. The server listens on `127.0.0.1` only.
-- Built for one person's library (61k scrobbles load and rebuild in about two seconds).
+- Built for one person's library (61k scrobbles rebuild in a few seconds).
 
 ## Quick start
 
@@ -66,12 +66,25 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Scrobbles | Full history by day, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
 | Artists, Albums | Photo / cover grid, most played first, for a period |
 | Tracks | List with covers and bars, most played first, for a period, in up to three columns; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
-| Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
+| Artist, Album, Track | One layout: picture, rank, first / last scrobble and a history chart on top; below it recent scrobbles and the **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An artist adds a row of albums and the top tracks, with links to all of them. An album adds the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed. A track adds the albums it was scrobbled on and more tracks by the artist |
 | Stats | All-time totals with a chart per year or a calendar of any year; when you listen (weekday by hour) and top genres for a period; year-by-year table with the top artist and album, best day, longest streak |
+| Playlists | Playlists built from rules, with a preview, saved to Spotify; see [Playlists](#playlists) |
+| Settings | Chart style, play buttons, the Spotify connection and history import |
 
 The sidebar holds the pages and your last scrobble; on a narrow window it shrinks to icons, on a phone it becomes a bar
-at the bottom. The ▶ buttons there and on covers open a Spotify search for that artist, album or track in a new
-tab; FoundFM does not play music itself. **Settings**, at the bottom of the sidebar, hides these buttons (kept per browser).
+at the bottom.
+
+**Settings**, at the bottom of the sidebar:
+
+- **Chart style**: the overview's chart as bars or as a smooth wave.
+- **Display Play Buttons**: off by default. When on, a ▶ on covers and on the last scrobble opens a Spotify search for that
+  artist, album or track in a new tab; FoundFM does not play music itself.
+- **Spotify**: connect, check now, disconnect, and import your streaming history, see
+  [Spotify scrobbling](#spotify-scrobbling).
+
+The interface remembers where you left it: the period, the open tabs and views, unsaved playlist rules and marked clean-up
+fixes stay in the browser, also after a restart, and a page reload returns to the same place in a list. Another browser
+or device has its own.
 
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still
 shows something. Times use the timezone you configure.
@@ -82,7 +95,7 @@ finds *Море* and `зеленый` finds *Зелёный*.
 ## Edit mode
 
 Press **Edit** in the sidebar. Edit buttons appear on artist, album and track pages, a delete cross on every
-scrobble row, and three extra pages appear below it: Clean-up, History and Spotify.
+scrobble row, and two extra pages appear below it: Clean-up and History.
 
 Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track. For
 artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image: the source the
@@ -98,25 +111,27 @@ image replaces the cached one only when one is found; an image you set yourself 
 
 The extra pages:
 
-- **Clean-up**
-  - *Tracks without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other
-    scrobbles, from a MusicBrainz tracklist, and from Deezer and iTunes (see [Album suggestions from Deezer and
-    iTunes](#album-suggestions-from-deezer-and-itunes)); apply one, apply all, or choose an album by hand.
+- **Clean-up**: four queues, each with what is left in it. Fixes are collected first: mark as many rows as you like, on
+  any tab and page, then press **Apply** in the bar at the bottom. All of them are made in one rebuild and one undo
+  takes them back; **Review** lists them. Marks survive a reload or a restart.
+  - *Without album*: tracks that have scrobbles with no album. Suggestions come from the same track's other scrobbles,
+    from a MusicBrainz tracklist, and from Deezer and iTunes (see [Album suggestions from Deezer and
+    iTunes](#album-suggestions-from-deezer-and-itunes)). A click on a row accepts its suggestion; **Choose…** shows the
+    artist's albums, takes a new name, and can set the same album for the artist's other tracks at once. **Accept all
+    sure ones** applies every suggestion that does not rest on Deezer or iTunes alone. Names a player writes when it
+    knows no album ("Other", "Unknown Album") are not suggested, unless MusicBrainz has such an album.
   - *On compilations*: tracks filed under an album MusicBrainz marks as a compilation ("Greatest Hits", "The Best
     of …"), with the original album suggested from the track's other scrobbles or from MusicBrainz. Only the
     scrobbles under the compilation move.
-  - *Possible duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
+  - *Duplicates*: artists, albums and tracks that differ only by spaces, case, punctuation or "feat.", plus
     very similar names, and albums / tracks that differ only by a remaster or edition tag ("- Remastered 2011",
     "(Deluxe Edition)"), and names MusicBrainz resolved to the same entry (an old band name or alias, a
     transliteration). Groups with a name that only came from Spotify are listed first, with Spotify's spelling
-    preselected unless it only adds such a tag. Pick the right spelling and mark groups for merging (one by one or
-    **Mark all**), then **Apply selected** merges every marked group in one rebuild, undoable in one click. Nothing is
-    merged without that click; "Not duplicates" hides a group.
-  - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos.
-- **History**: every edit with **Undo** / **Redo**.
-- **Spotify**: connect Spotify, see when it last checked, and import streaming history files, see
-  [Spotify scrobbling](#spotify-scrobbling).
-- **Playlists**: build playlists from rules and save them to Spotify, see [Playlists](#playlists).
+    suggested unless it only adds such a tag. Click the right name and the others are merged into it; **Keep apart**
+    leaves one name out, **Not duplicates** hides the group. Nothing is merged without **Apply**.
+  - *No MusicBrainz match*: the names MusicBrainz could not find, which are usually typos. Rename, merge or link the
+    right page in place; a renamed entry is looked up again.
+- **History**: every edit by day, with search, **Undo** / **Redo**. Changes applied together are one entry.
 
 **Replace from MusicBrainz…** fixes an entry that is simply the wrong artist or title: paste the link of the right
 MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
@@ -135,16 +150,15 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
 A preview shows what will change before anything is saved. It is one undoable step like any other edit.
 
 **Deleting whole tracks.** In edit mode a click on a row of the Tracks page marks that track (the cover opens it), and
-so does a click on a row of an album's tracklist or an artist's top tracks (the name opens it). Mark any number of tracks, on one page or across pages, then press **Delete…** in the
-bar at the bottom: the confirmation lists each track with its total scrobble count (all years, not the period
-shown) and one rebuild removes them all, undoable in one click. A track page has **Delete track…** for a single
-one. The delete covers the plays the track has now; if you play it again later (Spotify), those
-plays are new scrobbles and show up as usual. Undo brings the deleted ones back.
+so does a click on a row of an album's tracklist or an artist's top tracks (the name opens it). Mark any number of
+tracks, on one page or across pages, then press **Delete…** in the bar at the bottom: the confirmation lists each track
+with its total scrobble count (all years, not the period shown) and one rebuild removes them all, undoable in one
+click. A track page has **Delete track…** for a single one. The delete covers the plays the track has now; if you play
+it again later (Spotify), those plays are new scrobbles and show up as usual. Undo brings the deleted ones back.
 
 Operations: merge (artist, album, track), rename, set / clear album, replace from MusicBrainz, delete scrobble(s) or
-whole tracks,
-change or reset an artist / album image (upload, drag and drop, or a link). Merging tracks carries the album over:
-scrobbles without one get the merged track's most scrobbled album.
+whole tracks, change or reset an artist / album image (upload, drag and drop, or a link). Merging tracks carries the
+album over: scrobbles without one get the merged track's most scrobbled album.
 
 Your CSV stays untouched. Edits are a log (`data/edits.db`) replayed on top of the CSV at every rebuild, so they
 survive a re-export: export again later, replace the CSV, rebuild, and your fixes apply to the new data.
@@ -158,7 +172,7 @@ Optional. FoundFM scrobbles what you play on Spotify into the same library as yo
   (`GET /me/player/recently-played`, scope `user-read-recently-played`) and stores each new play.
 - **Import**: Spotify only hands out your last 50 plays, so older listening comes from the files Spotify sends on
   request: [Account → Privacy](https://www.spotify.com/account/privacy/) → *Extended streaming history* (it takes up
-  to 30 days). Unzip it and add the `Streaming_History_Audio_*.json` files on the **Spotify** page in edit mode, or
+  to 30 days). Unzip it and add the `Streaming_History_Audio_*.json` files under **Settings → Spotify**, or
   run `python app/spotify.py import <file-or-folder>`.
 
 ### Setting it up
@@ -172,7 +186,7 @@ Spotify only lets an app read your listening if you register one yourself (free,
 3. Open the app's **Settings** and copy the **Client ID**. There is no need for the client secret: FoundFM logs in
    with PKCE and never stores one.
 4. Put it in `data/config.json` as `"spotify_client_id": "<your client id>"` and restart the server.
-5. Press **Edit**, open **Spotify**, press **Connect Spotify** and agree. You come back to FoundFM, which checks
+5. Open **Settings**, press **Connect Spotify** and agree. You come back to FoundFM, which checks
    right away.
 
 New apps run in Spotify's *Development Mode*: the app owner needs Spotify Premium, and only accounts added under
@@ -201,7 +215,7 @@ uses their own app; the Client ID is not shared.
   play ended, so they are matched on the end time.
 - Matching is one to one, so playing a track twice in a row keeps both plays.
 - A name Spotify spells differently from Last.fm (beyond case, spaces, punctuation and "feat.") becomes a separate
-  artist, album or track. Such groups are listed first under **Clean-up → Possible duplicates**, see
+  artist, album or track. Such groups are listed first under **Clean-up → Duplicates**, see
   [Edit mode](#edit-mode).
 
 Spotify scrobbles show a small green dot in the scrobble lists. Edits (merge, rename, set album, replace from MusicBrainz, delete) apply to
@@ -242,7 +256,8 @@ minutes and later ones are quicker.
 
 Saving finds each track on Spotify (Spotify search; karaoke, cover and tribute versions are rejected, the original
 wins over live, remix and compilation versions). Tracks Spotify does not have are listed under the preview and left
-out. In the preview a click on a found track (or ▶ on any cover) opens exactly that track in Spotify, so you can listen before saving. The first save creates a private playlist with the builder's title; later saves **replace its tracks**. FoundFM
+out. In the preview a click on a found track opens exactly that track in Spotify, so you can listen before
+saving. The first save creates a private playlist with the builder's title; later saves **replace its tracks**. FoundFM
 only ever changes playlists it created itself, never deletes one, and never touches your Liked Songs or other
 playlists. If you delete the playlist in Spotify, the next save creates a new one.
 
@@ -298,10 +313,10 @@ each track once (cached in `data/ext.db`). A hit counts only when artist and tit
 looked up in iTunes' Russian store, and of several iTunes hits the earliest release wins, so the original album beats
 a later "best of".
 
-In *Tracks without album* the sources vote. An album two sources agree on (Deezer + iTunes, or either of them +
-the MusicBrainz tracklist) is a full suggestion and part of **Apply all**; it is filed under the album the library
-already has when the names match apart from edition tags. A single Deezer or iTunes hit is shown as "one source
-only" and is applied only by its own **Apply** button. `FOUNDFM_NO_EXT=1` switches the worker off.
+In *Without album* the sources vote. An album two sources agree on (Deezer + iTunes, or either of them +
+the MusicBrainz tracklist) is a full suggestion and part of **Accept all sure ones**; it is filed under the album the library
+already has when the names match apart from edition tags. A single Deezer or iTunes hit is shown as "Deezer
+only" or "iTunes only" and waits for your click (or **Accept all on this page**). `FOUNDFM_NO_EXT=1` switches the worker off.
 
 ## Discogs (optional)
 
@@ -472,7 +487,7 @@ app/deezer.py       Deezer fallback for artists / albums neither has, and the De
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/playlists.py    playlist builders: rules, discovery (ListenBrainz, Deezer), Spotify matching and saving
 app/config.py       settings
-app/static/         the web app (index.html, app.js, admin.js, controls.js, playlists.js, style.css)
+app/static/         the web app (index.html, app.js, admin.js, cleanup.js, controls.js, playlists.js, style.css)
 tests/              unit tests and the admin end-to-end check
 docs/architecture.md
 AGENTS.md           instructions for an AI agent handling an export
@@ -482,7 +497,8 @@ backups/, service/  local backups and start-up scripts (git-ignored)
 
 ## Privacy
 
-All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only outgoing requests are to musicbrainz.org
+All data stays in `data/`, the CSV and `backups/`, all git-ignored; what you choose in the interface (period, views,
+marks) is kept in your browser. The only outgoing requests are to musicbrainz.org
 (names, the MusicBrainz ids of links you paste, and your `contact`), coverartarchive.org / archive.org (MusicBrainz ids), and api.deezer.com (artist and
 album names for artwork and for entries MusicBrainz has no match for, and artist and track names of tracks without an album or after **Refresh data** on a track), and
 itunes.apple.com (artist and track names, in the same cases). With a Discogs token, also api.discogs.com (the names

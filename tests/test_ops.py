@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import db  # noqa: E402
+import edits  # noqa: E402
 
 HEADER = ["uts", "utc_time", "artist", "artist_mbid", "album", "album_mbid", "track", "track_mbid"]
 ROWS = [  # newest first, like the real export
@@ -119,6 +120,20 @@ class TestBuild(Base):
 
 
 class TestStableIds(Base):
+    def test_batch_shares_one_time_and_is_undone_together(self):
+        saved, edits.EDITS_DB = edits.EDITS_DB, self.tmp / "edits.db"
+        try:
+            ids = edits.add([("rename", {}, "one"), ("rename", {}, "two"), ("rename", {}, "three")])
+            self.assertEqual(len({o["ts"] for o in edits.history()}), 1)
+            self.assertEqual(edits.set_undone(ids[:2], True), 2)
+            self.assertEqual([o["undone"] for o in edits.history()], [False, True, True])
+            edits.dismiss("artist", "1,2")
+            self.assertEqual(edits.dismissed("artist"), {"1,2"})
+            edits.dismiss("artist", "1,2", back=True)
+            self.assertEqual(edits.dismissed("artist"), set())
+        finally:
+            edits.EDITS_DB = saved
+
     def test_ids_survive_merge_and_undo(self):
         self.build()
         before = dict(self.q("SELECT key, id FROM artists"))

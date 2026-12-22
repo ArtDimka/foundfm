@@ -593,7 +593,7 @@ class TestRoutes(Base):
         p = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(r["url"]).query))
         self.fake.codes["c"] = p["code_challenge"]
         s, h = self.req("GET", f"/api/admin/spotify/callback?code=c&state={p['state']}")
-        self.assertEqual((s, h.get("Location")), (302, "/#/spotify"))
+        self.assertEqual((s, h.get("Location")), (302, "/#/settings"))
         self.assertTrue(self.req("GET", "/api/admin/spotify")[1]["connected"])
         self.fake.recent = [item(T0 + 9000, "Muse", "Uprising")]
         s, r = self.req("POST", "/api/admin/spotify/poll", body={}, token=tok)
