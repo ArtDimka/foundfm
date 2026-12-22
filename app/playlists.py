@@ -554,6 +554,7 @@ class Net:
         self.requests, self.by_host, self.errors = 0, collections.Counter(), 0
         self.fails, self.down = collections.Counter(), set()   # a host failing NET_FAILS URLs in a row is left out
         self.failed_at, self.pause = {}, {}   # host -> monotonic time: of its last failed URL; until then ask nothing
+        self.failed_urls = collections.defaultdict(set)        # host -> the URLs behind `fails`
         self.lock, self.busy = threading.Lock(), collections.defaultdict(threading.Lock)
         self.pool, self.closed = ThreadPool(PARALLEL), False
 
@@ -591,7 +592,9 @@ class Net:
                 body = self._try(url, host)
             except SourceError:
                 with self.lock:   # URLs that failed side by side count once: one outage must not use up NET_FAILS
-                    if self.requests < MAX_REQUESTS and began >= self.failed_at.get(host, 0):
+                    if (self.requests < MAX_REQUESTS and began >= self.failed_at.get(host, 0)
+                            and url not in self.failed_urls[host]):   # one bad URL wanted by several threads: once
+                        self.failed_urls[host].add(url)
                         self.fails[host] += 1
                         self.failed_at[host] = time.monotonic()
                         if self.fails[host] >= NET_FAILS:
@@ -599,6 +602,7 @@ class Net:
                 raise
             with self.lock:
                 self.fails[host] = 0
+                self.failed_urls[host].clear()
             return body
 
     def _send(self, url, host, timeout):

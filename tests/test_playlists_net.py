@@ -280,6 +280,14 @@ class TestTimeouts(tp.Base):
             self.fail(TimeoutError("timed out"), net, [f"{pl.DEEZER}/{i}" for i in range(pl.PARALLEL)], True)
             self.assertEqual((net.fails[self.HOST], net.down), (1, set()))
 
+    def test_one_bad_url_asked_again_counts_once(self):
+        pl._db().close()
+        with pl.Net() as net:
+            self.fail(ConnectionRefusedError(), net, [f"{pl.DEEZER}/1"] * pl.NET_FAILS)
+            self.assertEqual((net.fails[self.HOST], net.down), (1, set()))
+            self.fail(ConnectionRefusedError(), net, [f"{pl.DEEZER}/{i}" for i in (2, 3)])
+            self.assertIn(self.HOST, net.down)
+
 
 class TestSamePicks(tp.DiscoverBase):
     def test_order_of_the_answers_does_not_matter(self):
