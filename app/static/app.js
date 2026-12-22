@@ -149,7 +149,7 @@ function axisLabel(k, unit) {
   const [, m, d] = k.split('-'); return `${+d} ${MON[+m - 1]}`;
 }
 // fit: W and h are the real pixels of the container, so labels are spaced by width and long month axes carry years only
-function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false } = {}) {
+function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false, shaded = false } = {}) {
   if (!items.length) return '<div class="muted" style="padding:30px 0;text-align:center">No scrobbles in this period</div>';
   const L = fit ? 40 : 44, R = fit ? 0 : 6, B = 22, T = 8, pw = W - L - R, ph = h - B - T;
   const max = Math.max(...items.map(i => i.c), 1), step = Math.max(1, niceStep(max)), top = Math.ceil(max / step) * step;
@@ -160,42 +160,19 @@ function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles'
     g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text class="ax" x="${L - 8}" y="${y + 4}" text-anchor="end">${fmt(v)}</text>`;
   }
   const years = fit && unit === 'month' && n > 30;
-  const every = fit ? Math.max(1, Math.ceil(64 / bw)) : Math.max(1, Math.ceil(n / 9));
+  const every = fit ? Math.max(1, Math.ceil((unit === 'raw' ? 26 : unit === 'year' ? 44 : 64) / bw)) : Math.max(1, Math.ceil(n / 9));
   const yearStep = Math.max(1, Math.ceil(44 / (bw * 12)));
   let bars = '', xs = '';
   items.forEach((it, i) => {
     const x = L + i * bw, bh = (it.c / top) * ph, tip = `<b>${fmt(it.c)}</b> ${noun} · ${keyLabel(it.k, unit)}`;
     // a chart with a handful of slots must not turn into one wall of colour: bars are at most 56 units wide, centred in their slot
     const bwid = Math.max(Math.min(bw - gap, 56), 1);
-    if (it.c > 0) bars += `<rect class="b" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
+    if (it.c > 0) bars += `<rect class="b${shaded ? ' ' + barShade(it.c, max) : ''}" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
     bars += `<rect class="hit" ${link ? `data-go="${esc(link(it))}" style="cursor:pointer"` : ''} data-tip="${esc(tip)}" x="${x}" y="${T}" width="${bw}" height="${ph}"/>`;
     const label = years ? (it.k.endsWith('-01') && +it.k.slice(0, 4) % yearStep === 0 ? it.k.slice(0, 4) : '') : i % every === 0 ? axisLabel(it.k, unit) : '';
     if (label) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(label)}</text>`;
   });
   return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Bar chart">${g}${bars}${xs}</svg>`;
-}
-function smallBars(values, labels, { h = 170, noun = 'scrobbles' } = {}) {
-  return barChart(values.map((c, i) => ({ k: labels[i], c })), { unit: 'raw', h, W: 540, noun });
-}
-function heatmap(year, days) {
-  const cell = 14, gap = 3, L = 30, T = 18;
-  const jan1 = new Date(Date.UTC(year, 0, 1)), dec31 = new Date(Date.UTC(year, 11, 31));
-  const off = (jan1.getUTCDay() + 6) % 7;   // Monday-first
-  const cols = Math.ceil((off + ((dec31 - jan1) / 864e5 | 0) + 1) / 7);
-  const vals = Object.values(days).filter(v => v > 0).sort((a, b) => a - b);
-  const p95 = vals.length ? vals[Math.floor(vals.length * 0.95)] || vals[vals.length - 1] : 1;
-  let cells = '', months = '';
-  for (let d = new Date(jan1), i = 0; d <= dec31; d = new Date(d.getTime() + 864e5), i++) {
-    const idx = off + i, col = Math.floor(idx / 7), row = idx % 7;
-    const iso = d.toISOString().slice(0, 10), c = days[iso] || 0;
-    const a = c === 0 ? 0 : Math.min(1, 0.22 + 0.78 * (c / p95));
-    const fill = c === 0 ? 'var(--surface-2)' : `rgba(255,91,58,${a.toFixed(2)})`;
-    cells += `<rect data-tip="${esc(`<b>${fmt(c)}</b> scrobbles · ${keyLabel(iso, 'day')}`)}" x="${L + col * (cell + gap)}" y="${T + row * (cell + gap)}" width="${cell}" height="${cell}" rx="3" fill="${fill}"/>`;
-    if (d.getUTCDate() === 1) months += `<text class="ax" x="${L + col * (cell + gap)}" y="11">${MON[d.getUTCMonth()]}</text>`;
-  }
-  const wd = ['Mon', '', 'Wed', '', 'Fri', '', ''].map((t, r) => t ? `<text class="ax" x="0" y="${T + r * (cell + gap) + 11}">${t}</text>` : '').join('');
-  const w = L + cols * (cell + gap), h = T + 7 * (cell + gap);
-  return `<div class="heat"><svg viewBox="0 0 ${w} ${h}" style="min-width:${Math.min(w, 760)}px" role="img" aria-label="Activity calendar ${year}">${months}${wd}${cells}</svg></div>`;
 }
 
 /* tooltip + click-through on charts */
@@ -227,7 +204,6 @@ const link = (kind, id, text, cls = '') => `<a href="#/${kind}/${id}" class="${c
 
 const plays = n => `${fmt(n)} scrobble${n === 1 ? '' : 's'}`;
 const sec = (title, body, more) => `<section class="sec"><div class="sec-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>${body}</section>`;
-const tile = (v, l, title = '') => `<div class="tile"${title ? ` title="${esc(title)}"` : ''}><b class="num">${v}</b><span>${l}</span></div>`;
 function dur(L) {   // L = {est_seconds, coverage}
   if (!L || !L.est_seconds) return ['—', 'No track length is known yet (MusicBrainz lookups are still running, or it has none for these tracks)'];
   const h = L.est_seconds / 3600;
@@ -235,7 +211,6 @@ function dur(L) {   // L = {est_seconds, coverage}
   const pct = Math.round(L.coverage * 100);
   return [(pct < 100 ? '≈ ' : '') + v, `Based on ${pct}% of scrobbles with a known track length (MusicBrainz, else Discogs, else Deezer)${pct < 100 ? '; the rest is extrapolated' : ''}`];
 }
-const timeTile = L => { const [v, t] = dur(L); return tile(v, 'Time listened', t); };
 
 const MBF = (k, v) => v ? `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>` : '';
 const chips = (arr, cls = '') => arr && arr.length ? `<div class="chips ${cls}">${arr.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : '';
@@ -310,20 +285,17 @@ const playLink = (cls, kind, name, artist) => `<a class="${cls}" href="https://o
    again whenever its width changes */
 const WEEKS = 52, ROWS = 8;
 let OV = null, ovView = 'chart';
-// the days the calendar shows (UTC midnights of the local dates): the chosen year, else the last 52 weeks; start = the
-// Monday its first column begins with
+// a calendar's days as UTC midnights of the local dates; start = the Monday its first column begins with
+const mondayOf = t => t - (new Date(t * 1000).getUTCDay() + 6) % 7 * DAY;
+const spanOf = (first, last) => { const start = mondayOf(first); return { start, first, last, weeks: Math.floor((last - start) / DAY / 7) + 1 }; };
+const yearSpan = y => spanOf(Date.UTC(y, 0, 1) / 1000, Date.UTC(y, 11, 31) / 1000);
+// the overview's calendar: the chosen year, else the last 52 weeks
 function calSpan() {
-  const monday = t => t - (new Date(t * 1000).getUTCDay() + 6) % 7 * DAY;
-  let first, last;
-  if (isYear()) {
-    const y = +period.slice(1);
-    first = Date.UTC(y, 0, 1) / 1000; last = Date.UTC(y, 11, 31) / 1000;
-  } else {
-    last = Math.floor((S.last_ts + TZ_OFF) / DAY) * DAY; first = monday(last) - (WEEKS - 1) * 7 * DAY;
-  }
-  const start = monday(first);
-  return { start, first, last, weeks: Math.floor((last - start) / DAY / 7) + 1 };
+  if (isYear()) return yearSpan(+period.slice(1));
+  const last = Math.floor((S.last_ts + TZ_OFF) / DAY) * DAY;
+  return spanOf(mondayOf(last) - (WEEKS - 1) * 7 * DAY, last);
 }
+const calFoot = (label, streak, best, when) => `<span>${label}</span><span><b>${fmt(streak)} day${streak === 1 ? '' : 's'}</b> longest streak ${when}</span><span><b>${fmt(best.count)}</b> best day ${when}${best.date ? ` · ${keyLabel(best.date, 'day')}` : ''}</span>`;
 // longest run of days with scrobbles and the best day of a calendar's days
 function calFacts(days) {
   let streak = 0, run = 0, prev = 0, best = null;
@@ -353,7 +325,6 @@ async function pOverview(token) {
   const head = (title, more) => `<div class="ov-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>`;
   const yr = isYear() ? period.slice(1) : '';
   const cal = yr ? calFacts(heat.days) : { streak: S.longest_streak, best: S.best_day };
-  const best = cal.best.date ? ` · ${keyLabel(cal.best.date, 'day')}` : '', when = yr ? `in ${yr}` : 'ever';
   return `
     <section class="ov-stat">
       <div class="ov-sum">
@@ -370,7 +341,7 @@ async function pOverview(token) {
         </div>
         <div class="ov-pane" id="ovchart"></div>
         <div class="ov-pane" id="ovcal"><div class="ov-cal"></div>
-          <div class="ov-calf"><span>${yr || `Last ${WEEKS} weeks`}</span><span><b>${fmt(cal.streak)} day${cal.streak === 1 ? '' : 's'}</b> longest streak ${when}</span><span><b>${fmt(cal.best.count)}</b> best day ${when}${best}</span></div></div>
+          <div class="ov-calf">${calFoot(yr || `Last ${WEEKS} weeks`, cal.streak, cal.best, yr ? `in ${yr}` : 'ever')}</div></div>
       </div>
     </section>
     <section class="ov-sec">${head('Top artists', ['#/artists', 'View all'])}
@@ -388,7 +359,13 @@ const artistCard = (a, size) => `<div class="ov-at"><div class="cv">${art('artis
         <b>${link('artist', a.id, a.name)}</b><i>${plays(a.c)}</i></div>`;
 const albumCard = (a, size) => `<div class="ov-al"><div class="cv">${art('album', a.id, a.name, 'sq', size)}${playLink('pbtn', 'album', a.name, a.artist || a.by)}</div>
         <b>${link('album', a.id, a.name)}</b>${a.artist ? `<i class="by">${link('artist', a.artist_id, a.artist)}</i>` : ''}<i>${plays(a.c)}</i></div>`;
-const ovBar = (c, max) => `<span class="bar"><u style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
+// seven shades: by rank among the values for a heat map's cells, by share of the maximum for bars (from 2: 1 is too dark there)
+function shades(values) {
+  const v = values.filter(Boolean).sort((a, b) => a - b), max = v[v.length - 1], lim = [.15, .3, .45, .6, .75, .9].map(p => v[Math.floor(v.length * p)]);
+  return n => (!n ? 0 : n === max ? 7 : 1 + lim.filter(l => n > l).length);
+}
+const barShade = (n, max) => 'l' + Math.max(2, Math.ceil(n / max * 7));
+const ovBar = (c, max, shaded) => `<span class="bar"><u${shaded ? ` class="${barShade(c, max)}"` : ''} style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
 const ovCover = (id, name, artist) => `<div class="cv">${art('track', id, name, 'sq', 56)}${playLink('pb', 'track', name, artist)}</div>`;
 const ovTitle = (id, name, artistId, artist) => `<div class="tx"><b class="t">${link('track', id, name)}</b>${artist ? `<i class="s">${link('artist', artistId, artist)}</i>` : ''}</div>`;
 function latestRow(it, date = true) {
@@ -415,9 +392,9 @@ function dayList(items, totals) {
       <div>${its.map(it => latestRow(it, false)).join('')}</div></section>`;
   }).join('')}</div>`;
 }
-function calendar(W, H) {
-  const GAP = 4, LBL = 38, TOP = 22, { start, first, last, weeks } = OV.span, days = OV.heat;
-  const vals = Object.values(days).sort((a, b) => a - b), q = p => vals[Math.floor(vals.length * p)] || 1, lim = [q(.25), q(.5), q(.8)];
+function calendar(W, H, { start, first, last, weeks }, days) {
+  const GAP = 4, LBL = 38, TOP = 22;
+  const shade = shades(Object.values(days));
   // where the height is the limit, days may be up to a quarter wider than tall, so the year still fills the width
   const cw = (W - LBL - weeks * GAP) / weeks, cell = Math.max(9, Math.floor(Math.min(cw, (H - TOP - 7 * GAP) / 7))), wide = Math.max(cell, Math.floor(Math.min(cw, cell * 1.25)));
   let out = ['Mon', '', 'Wed', '', 'Fri'].map((d, i) => (d ? `<span class="wd" style="grid-area:${i + 2}/1">${d}</span>` : '')).join('');
@@ -430,8 +407,7 @@ function calendar(W, H) {
       const t = start + (w * 7 + d) * DAY;
       if (t < first || t > last) continue;
       const k = new Date(t * 1000).toISOString().slice(0, 10), n = days[k] || 0;
-      const lv = !n ? 0 : n <= lim[0] ? 1 : n <= lim[1] ? 2 : n <= lim[2] ? 3 : 4;
-      out += `<i class="l${lv}" style="grid-area:${d + 2}/${w + 2}" data-tip="${esc(`<b>${fmt(n)}</b> scrobbles · ${keyLabel(k, 'day')}`)}"></i>`;
+      out += `<i class="l${shade(n)}" style="grid-area:${d + 2}/${w + 2}" data-tip="${esc(`<b>${fmt(n)}</b> scrobbles · ${keyLabel(k, 'day')}`)}"></i>`;
     }
   }
   return `<div class="ov-calg" style="grid-template:${TOP}px repeat(7,${cell}px)/${LBL}px repeat(${weeks},${wide}px);gap:${GAP}px">${out}</div>`;
@@ -451,13 +427,14 @@ function drawOverview() {
   document.querySelectorAll('#ovtabs button').forEach(b => b.classList.toggle('on', b.dataset.v === ovView));
   chart.hidden = ovView !== 'chart'; cal.hidden = ovView !== 'cal';
   if (!chart.hidden) chart.innerHTML = barChart(OV.tl, { unit: OV.unit, W: chart.clientWidth, h: chart.clientHeight, fit: true });
-  else { const box = $('.ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight); }
+  else { const box = $('.ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight, OV.span, OV.heat); }
 }
 document.addEventListener('click', e => {
-  const b = e.target.closest('#ovtabs button');
+  const b = e.target.closest('#ovtabs button'), st = e.target.closest('#sttabs button');
   if (b) { ovView = b.dataset.v; drawOverview(); }
+  if (st) { stView = st.dataset.v; drawStats(); }
 });
-const drawPage = () => { fitRails(); drawOverview(); drawHistory(); };
+const drawPage = () => { fitRails(); drawOverview(); drawHistory(); drawStats(); };
 let ovWidth = 0;
 new ResizeObserver(([e]) => {
   const w = Math.round(e.contentRect.width);
@@ -542,7 +519,7 @@ async function pScrobbles(token, query, keep) {
     ${listBox(view)}`;
 }
 
-let heatYear = null;
+let heatYear = null, stView = 'years', ST = null;
 // every year between the first and the last, so a year without scrobbles is an empty slot and not a missing one
 function yearAxis(items) {
   const by = new Map(items.map(y => [y.year, y.scrobbles]));
@@ -555,25 +532,60 @@ async function pStats(token) {
   heatYear = heatYear || YEARS[YEARS.length - 1].year;
   const [yrs, dist, heat, gen] = await Promise.all([api('/api/years'), api('/api/dist', pr), api('/api/heatmap', { year: heatYear }), api('/api/genres', { ...pr, limit: 15 })]);
   if (token !== tokenNow) return null;
-  const maxY = Math.max(...yrs.items.map(y => y.scrobbles));
-  const wdl = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const hrs = [...Array(24).keys()].map(h => String(h).padStart(2, '0'));
+  ST = { years: yearAxis(yrs.items), heat: heat.days, span: yearSpan(heatYear) };
+  const total = dist.hours.reduce((a, b) => a + b, 0), facts = calFacts(heat.days);
+  const [time, timeTip] = dur(S.listened);
+  const topOf = (kind, t) => `<span class="ta ${kind.slice(0, 2)}">${t ? `${art(kind, t.id, t.name, 'sq', 40)}<span class="s">${link(kind, t.id, t.name)}</span><i>${fmt(t.count)}</i>` : ''}</span>`;
+  const kv = (l, v, title) => `<div class="ov-kv"${title ? ` title="${esc(title)}"` : ''}><span>${l}</span><b>${v}</b></div>`;
   return `
-    <p class="lead">Listening patterns · times in ${TZ}</p>
-    <div class="tiles">${tile(fmt(S.total), 'Scrobbles all time')}${timeTile(S.listened)}${tile(fmt(S.active_days), 'Days with scrobbles')}
-      ${tile(S.longest_streak + ' days', 'Longest daily streak')}${tile(fmt(S.best_day.count), `Best day · ${fdate(Date.parse(S.best_day.date) / 1000 + 12 * 3600)}`)}</div>
-    ${sec('Scrobbles per year', `<div class="chart">${barChart(yearAxis(yrs.items), { unit: 'year', link: it => '#/stats?year=' + it.k })}</div>`)}
-    ${sec(`Calendar ${heatYear}`, `<div class="seg" style="margin-bottom:14px" id="hy">${YEARS.map(y => `<button data-y="${y.year}" class="${y.year === heatYear ? 'on' : ''}">${y.year}</button>`).join('')}</div><div class="chart">${heatmap(heatYear, heat.days)}</div>`)}
-    <div class="sec"><div class="sec-h"><h2>Rhythm</h2>${periodBar('rev')}</div>
-      <div class="cols"><div><div class="chart-h"><span>By hour of day</span></div><div class="chart">${smallBars(dist.hours, hrs)}</div></div>
-      <div><div class="chart-h"><span>By weekday</span></div><div class="chart">${smallBars(dist.weekdays, wdl)}</div></div></div></div>
-    <div class="sec"><div class="sec-h"><h2>Top genres</h2><span class="muted" style="font-size:13px">${gen.items.length ? `from MusicBrainz tags of ${Math.round(gen.coverage * 100)}% of scrobbles` : ''}</span></div>
-      ${gen.items.length ? `<div class="rows">${gen.items.map((g, i) => `<div class="row" style="grid-template-columns:34px minmax(0,1fr) minmax(70px,40%) 64px"><span class="rk">${i + 1}</span><div class="tx"><b>${esc(g.name)}</b></div><div class="bar"><u style="width:${Math.max(2, g.c / gen.items[0].c * 100)}%"></u></div><span class="cn">${fmt(g.c)}</span></div>`).join('')}</div>` : '<div class="muted">Genres appear as MusicBrainz lookups complete.</div>'}</div>
-    ${sec('Year by year', `<table class="yrs"><thead><tr><th>Year</th><th class="r">Scrobbles</th><th></th><th class="r">Artists</th><th class="r">Tracks</th><th>Top artist</th></tr></thead><tbody>
-      ${yrs.items.slice().reverse().map(y => `<tr><td><a href="#/" data-year="${y.year}">${y.year}</a></td><td class="r num">${fmt(y.scrobbles)}</td>
-      <td style="width:26%"><div class="row" style="padding:0;display:block"><div class="bar"><u style="width:${(y.scrobbles / maxY * 100).toFixed(1)}%"></u></div></div></td>
-      <td class="r num">${fmt(y.artists)}</td><td class="r num">${fmt(y.tracks)}</td>
-      <td>${y.top_artist ? link('artist', y.top_artist.id, y.top_artist.name) + ` <span class="muted">· ${fmt(y.top_artist.count)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`)}`;
+    <section class="ov-stat">
+      <div class="ov-sum">
+        <div class="ov-lb">Scrobbles, all time</div>
+        <div class="ov-big">${fmt(S.total)}</div>
+        <div class="ov-rng">${fdate(S.first_ts)} – ${fdate(S.last_ts)}</div>
+        <div class="ov-kvs">${kv('Time listened', time, timeTip)}${kv('Active days', fmt(S.active_days))}${kv('Per active day', (S.total / (S.active_days || 1)).toFixed(1))}
+          ${kv('Longest streak', `${fmt(S.longest_streak)} day${S.longest_streak === 1 ? '' : 's'}`)}${kv('Best day', fmt(S.best_day.count) + (S.best_day.date ? `<i> · ${keyLabel(S.best_day.date, 'day')}</i>` : ''))}</div>
+      </div>
+      <div class="ov-vw">
+        <div class="ov-vh">
+          <div class="seg" id="sttabs"><button data-v="years">Per year</button><button data-v="cal">Calendar</button></div>
+          <div class="seg" id="hy">${YEARS.map(y => `<button data-y="${y.year}" class="${y.year === heatYear ? 'on' : ''}">${y.year}</button>`).join('')}</div>
+        </div>
+        <div class="ov-pane" id="styears"></div>
+        <div class="ov-pane" id="stcal"><div class="ov-cal"></div><div class="ov-calf">${calFoot(heatYear, facts.streak, facts.best, `in ${heatYear}`)}</div></div>
+      </div>
+    </section>
+    <section class="ov-sec"><div class="ov-h st-h"><h2>When you listen</h2>${periodBar('rev')}</div>
+      ${total ? weekGrid(dist) : '<div class="muted">No scrobbles in this period</div>'}</section>
+    <div class="ov-sec st-cols">
+      <section><div class="ov-h"><h2>Top genres</h2><span class="range">${esc(r.label)}</span></div>
+        ${gen.items.length ? `<div class="ov-list">${gen.items.map(g => `<div class="lr gr"><span class="t">${esc(g.name)}</span>${ovBar(g.c, gen.items[0].c, true)}<span class="cn">${fmt(g.c)}</span></div>`).join('')}</div>
+        <p class="muted st-note">From MusicBrainz tags of ${Math.round(gen.coverage * 100)}% of scrobbles</p>` : `<div class="muted">${total ? 'Genres appear as MusicBrainz lookups complete.' : 'No scrobbles in this period'}</div>`}</section>
+      <section><div class="ov-h"><h2>Year by year</h2></div>
+        <div class="ov-list"><div class="lr yr yr-h"><span>Year</span><span class="cn">Scrobbles</span><span class="cn">Artists</span><span class="cn">Tracks</span><span class="ta">Top artist</span><span class="ta al">Top album</span></div>
+        ${yrs.items.slice().reverse().map(y => `<div class="lr yr"><b class="t"><a href="#/" data-year="${y.year}">${y.year}</a></b><span class="cn">${fmt(y.scrobbles)}</span><span class="cn">${fmt(y.artists)}</span><span class="cn">${fmt(y.tracks)}</span>
+          ${topOf('artist', y.top_artist)}${topOf('album', y.top_album)}</div>`).join('')}</div></section>
+    </div>`;
+}
+function drawStats() {
+  if (!$('#styears') || !ST) return;
+  document.querySelectorAll('#sttabs button').forEach(b => b.classList.toggle('on', b.dataset.v === stView));
+  const cal = stView === 'cal', years = $('#styears');
+  years.hidden = cal; $('#stcal').hidden = !cal; $('#hy').classList.toggle('off', !cal);
+  const chart = (el, items, opt) => { el.innerHTML = barChart(items, { W: el.clientWidth, h: el.clientHeight, fit: true, ...opt }); };
+  if (cal) { const box = $('#stcal .ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight, ST.span, ST.heat); }
+  else chart(years, ST.years, { unit: 'year', shaded: true, link: it => '#/stats?year=' + it.k });
+}
+// weekday by hour, with the sum of every hour above its column and of every weekday beside its row
+function weekGrid({ grid, hours, weekdays }) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], hh = h => String(h % 24).padStart(2, '0');
+  const shade = shades(grid.flat());
+  const mh = Math.max(...hours), md = Math.max(...weekdays), total = weekdays.reduce((a, b) => a + b, 0);
+  const tip = (n, what) => `data-tip="${esc(`<b>${fmt(n)}</b> scrobble${n === 1 ? '' : 's'} · ${what}`)}"`, span = h => `${hh(h)}:00–${hh(h + 1)}:00`;
+  const top = hours.map((n, h) => `<span class="wh" style="grid-area:1/${h + 2}" ${tip(n, span(h))}><u class="${barShade(n, mh)}" style="height:${n / mh * 100}%"></u></span>
+    <span class="hl${h % 6 ? ' x' : ''}" style="grid-area:9/${h + 2}">${hh(h)}</span>`).join('');
+  const rows = grid.map((r, d) => `<span class="wd" style="grid-area:${d + 2}/1">${days[d]}</span>${r.map((n, h) => `<i class="l${shade(n)}" style="grid-area:${d + 2}/${h + 2}" ${tip(n, `${days[d]} ${span(h)}`)}></i>`).join('')}<span class="ws" style="grid-area:${d + 2}/26">${ovBar(weekdays[d], md, true)}<b>${fmt(weekdays[d])}</b><em>${Math.round(weekdays[d] / total * 100)}%</em></span>`).join('');
+  return `<div class="wkg">${top}${rows}</div>`;
 }
 
 // Discogs data more than six hours old is not shown (API terms): it is asked again and the page reloads once it is in
@@ -753,14 +765,14 @@ async function route() {
     if (page === 'overview') html = await pOverview(token);
     else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token, query, keep);
     else if (page === 'scrobbles') html = await pScrobbles(token, query, keep);
-    else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
+    else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); stView = 'cal'; keepScroll = true; history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
     else if (['artist', 'album', 'track'].includes(page)) html = await pEntity(page, +seg[1], token);
     else if (page === 'settings') html = pSettings();
     else if (window.FFM_PAGES && FFM_PAGES[page]) html = await FFM_PAGES[page](token, query);
     else html = '<div class="err">Page not found</div>';
     if (html === null || token !== tokenNow) return;
     app.innerHTML = html;
-    app.classList.toggle('wide', ['overview', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track'].includes(page));
+    app.classList.toggle('wide', ['overview', 'stats', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track'].includes(page));
     drawPage();
     hookImages(app);
     window.FFM_ADMIN?.afterRender?.(page, query);
@@ -773,7 +785,7 @@ async function route() {
 }
 const SING_INV = { artist: 'artists', album: 'albums', track: 'tracks' };
 function bindStats() {
-  document.querySelectorAll('#hy button').forEach(b => b.onclick = () => { heatYear = +b.dataset.y; route(); });
+  document.querySelectorAll('#hy button').forEach(b => b.onclick = () => { heatYear = +b.dataset.y; rerender(); });
   document.querySelectorAll('[data-year]').forEach(a => a.onclick = () => { period = 'y' + a.dataset.year; try { localStorage.setItem('ffm.period', period); } catch { /* ignore */ } });
 }
 async function reload(goto) {

@@ -67,7 +67,7 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 | Artists, Albums | Photo / cover grid, most played first, for a period |
 | Tracks | List with covers and bars, most played first, for a period, in up to three columns; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
 | Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
-| Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
+| Stats | All-time totals with a chart per year or a calendar of any year; when you listen (weekday by hour) and top genres for a period; year-by-year table with the top artist and album, best day, longest streak |
 
 The sidebar holds the pages and your last scrobble; on a narrow window it shrinks to icons, on a phone it becomes a bar
 at the bottom. The ▶ buttons there and on covers open a Spotify search for that artist, album or track in a new

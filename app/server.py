@@ -250,15 +250,12 @@ def api_heatmap(q):
 def api_dist(q):
     w, a = where_clause(q)
     c = conn()
-    hours = [0] * 24
-    for h, n in c.execute(f"SELECT CAST(strftime('%H', ts + {TZ_OFFSET}, 'unixepoch') AS INT), COUNT(*) "
-                          f"FROM scrobbles s{w} GROUP BY 1", a):
-        hours[h] = n
-    wd = [0] * 7  # Monday = 0
-    for d, n in c.execute(f"SELECT (CAST(strftime('%w', ts + {TZ_OFFSET}, 'unixepoch') AS INT) + 6) % 7, COUNT(*) "
-                          f"FROM scrobbles s{w} GROUP BY 1", a):
-        wd[d] = n
-    return {"hours": hours, "weekdays": wd}
+    grid = [[0] * 24 for _ in range(7)]  # Monday = 0, then the hour
+    for d, h, n in c.execute(f"SELECT (CAST(strftime('%w', ts + {TZ_OFFSET}, 'unixepoch') AS INT) + 6) % 7, "
+                             f"CAST(strftime('%H', ts + {TZ_OFFSET}, 'unixepoch') AS INT), COUNT(*) "
+                             f"FROM scrobbles s{w} GROUP BY 1, 2", a):
+        grid[d][h] = n
+    return {"hours": [sum(col) for col in zip(*grid)], "weekdays": [sum(row) for row in grid], "grid": grid}
 
 
 def api_years(q):
@@ -268,13 +265,13 @@ def api_years(q):
         f"COUNT(DISTINCT track_id) tr, MIN(ts) f, MAX(ts) l FROM scrobbles GROUP BY y ORDER BY y").fetchall()
     out = []
     for r in rows:
-        top = c.execute(
-            f"SELECT a.id, a.name, COUNT(*) n FROM scrobbles s JOIN artists a ON a.id = s.artist_id "
-            f"WHERE strftime('%Y', s.ts + {TZ_OFFSET}, 'unixepoch') = ? GROUP BY a.id ORDER BY n DESC LIMIT 1",
-            (r["y"],)).fetchone()
+        def top(kind):
+            t = c.execute(f"SELECT x.id, x.name, COUNT(*) n FROM scrobbles s JOIN {kind}s x ON x.id = s.{kind}_id "
+                          f"WHERE s.ts BETWEEN ? AND ? GROUP BY x.id ORDER BY n DESC LIMIT 1", (r["f"], r["l"])).fetchone()
+            return {"id": t["id"], "name": t["name"], "count": t["n"]} if t else None
         out.append({"year": int(r["y"]), "scrobbles": r["n"], "artists": r["ar"], "tracks": r["tr"],
                     "first_ts": r["f"], "last_ts": r["l"],
-                    "top_artist": {"id": top["id"], "name": top["name"], "count": top["n"]} if top else None})
+                    "top_artist": top("artist"), "top_album": top("album")})
     return {"items": out}
 
 

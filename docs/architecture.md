@@ -420,7 +420,11 @@ title of their own, `route()` sets `#ptitle` from the active nav link. Below 118
 
 The Artists and Albums pages use the full width too, with the overview's `artistCard` / `albumCard` in a smaller grid
 (`.at-grid`), and the Tracks page with its `trackRow` in CSS columns (`.tr-list`); in edit mode its whole row is
-the checkbox (`.mark`). The artist, album and track pages (`artistPage`, `albumPage`, `trackPage`) share the top block with the cover, facts and history
+the checkbox (`.mark`). The Stats page (`pStats`, `drawStats`) uses the overview's block and `calendar`; `weekGrid` draws
+weekday by hour with the sums on two sides. Calendars and this page's charts share seven shades of
+the accent (`--h1`…`--h7`): `shades` ranks cells, `barShade` goes by the share of the maximum.
+
+The artist, album and track pages (`artistPage`, `albumPage`, `trackPage`) share the top block with the cover, facts and history
 chart (`entityTop`; `drawHistory` redraws it with the width); below, three columns end with About. A track's main column has its
 albums (with the scrobbles that have none) and the artist's top tracks with this one marked (`tlRow`). The Scrobbles page (`dayList`) has one block per day with the day's total from `/api/heatmap`.
 Settings (`pSettings`) live in the browser's localStorage; `body.noplay` hides every play button.
