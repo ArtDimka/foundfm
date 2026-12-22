@@ -228,7 +228,9 @@ Rules you can set: a period (the last N days, or from / to), minimum and maximum
 days", genres to keep or leave out (MusicBrainz genres; discovery also uses ListenBrainz and Deezer genres), artists
 to keep or leave out, size, per-artist and per-genre limits and the order. *Artists I never played* builders also
 have: the number of seed artists, artists per seed, a Deezer fan range, one or two similarity steps, "no repeat for N
-weeks" and other builders whose artists to leave out.
+weeks" and other builders whose artists to leave out. Artists and genres are picked from your library (search, click to
+mark); **Leave out** on a preview row adds an artist you never played. Changed rules are kept while you look at other
+pages and are saved with **Save rules** or **Build preview**.
 
 How the discovery works: the seed artists are your top 10 plus a random draw from your top 150, weighted by your
 plays (all time 40 %, last 12 months 35 %, last 90 days 25 %), so every build is a different mix. Similar artists
@@ -240,7 +242,7 @@ minutes and later ones are quicker.
 
 Saving finds each track on Spotify (Spotify search; karaoke, cover and tribute versions are rejected, the original
 wins over live, remix and compilation versions). Tracks Spotify does not have are listed under the preview and left
-out. The first save creates a private playlist with the builder's title; later saves **replace its tracks**. FoundFM
+out. In the preview a click on a found track (or ▶ on any cover) opens exactly that track in Spotify, so you can listen before saving. The first save creates a private playlist with the builder's title; later saves **replace its tracks**. FoundFM
 only ever changes playlists it created itself, never deletes one, and never touches your Liked Songs or other
 playlists. If you delete the playlist in Spotify, the next save creates a new one.
 
@@ -470,7 +472,7 @@ app/deezer.py       Deezer fallback for artists / albums neither has, and the De
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
 app/playlists.py    playlist builders: rules, discovery (ListenBrainz, Deezer), Spotify matching and saving
 app/config.py       settings
-app/static/         the web app (index.html, app.js, admin.js, playlists.js, style.css)
+app/static/         the web app (index.html, app.js, admin.js, controls.js, playlists.js, style.css)
 tests/              unit tests and the admin end-to-end check
 docs/architecture.md
 AGENTS.md           instructions for an AI agent handling an export
@@ -487,7 +489,7 @@ itunes.apple.com (artist and track names, in the same cases). With a Discogs tok
 of artists and albums MusicBrainz has no match for, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
 (your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Building a playlist also
 asks api.deezer.com and api.listenbrainz.org / labs.api.listenbrainz.org (names and MusicBrainz ids of your top
-artists and of the artists found through them), and api.spotify.com (track searches, your saved tracks and
+artists and of the artists found through them; its preview loads the found tracks' covers from Deezer), and api.spotify.com (track searches, your saved tracks and
 playlists, and creating / filling FoundFM's own playlists when you save). Nothing is sent when you
 only browse already-cached pages; a ▶ button opens open.spotify.com with the names in the search link, only when you
 click it. The server refuses requests with a foreign

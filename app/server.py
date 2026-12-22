@@ -431,6 +431,10 @@ def _fetch_image(kind, eid, force=False):
     force ("Refresh data"): a found image replaces the cached one; finding nothing keeps the old one."""
     path, miss = IMG_DIR / f"{kind}-{eid}.jpg", IMG_DIR / f"{kind}-{eid}.miss"
     tried = [MISS_TAG]
+    if kind == "deezer":   # the cover of a found track that is not in the library: a Deezer album id
+        body = _download(f"{playlists.DEEZER}/album/{eid}/image?size=big")
+        (path if body else miss).write_bytes(body or MISS_TAG.encode())
+        return
     if kind == "album":
         urls = _caa_urls(eid)
         tried.append(f"caa:{len(urls)}")   # a later MusicBrainz id means more urls than this, which earns a retry
@@ -864,7 +868,9 @@ class Handler(BaseHTTPRequestHandler):
                 res = ROUTES[p](q)
             elif (m := re.fullmatch(r"/api/(artist|album|track)/(\d+)", p)):
                 res = {"artist": api_artist, "album": api_album, "track": api_track}[m[1]](int(m[2]))
-            elif (m := re.fullmatch(r"/img/(artist|album|track)/(\d+)", p)):
+            elif (m := re.fullmatch(r"/img/(artist|album|track|deezer)/(\d+)", p)):
+                if m[1] == "deezer" and not playlists.has_cover(int(m[2])):
+                    return self.send_json({"error": "not found"}, 404)
                 st, img, final = image_for(m[1], int(m[2]))
                 if st == "ok":
                     # a track's image is whatever its album / artist has right now: always revalidate (304, no body)

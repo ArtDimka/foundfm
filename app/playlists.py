@@ -239,6 +239,16 @@ def preview(name):
         c.close()
 
 
+def has_cover(album_id):
+    """Is this Deezer album in a preview? The image route fetches no other ids."""
+    c = _db()
+    try:
+        return any(t.get("dz_album") == album_id for (d,) in c.execute("SELECT data FROM previews")
+                   for k in ("tracks", "unmatched") for t in json.loads(d)[k])
+    finally:
+        c.close()
+
+
 # ---------------------------------------------------------------- names
 _TRANSLIT = dict(zip("абвгдеёзийклмнопрстуфхыэіїєґ", "abvgdeeziiklmnoprstufhyeiieg"))
 _TRANSLIT.update({"ж": "zh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ю": "yu", "я": "ya", "ъ": "", "ь": ""})
@@ -957,7 +967,7 @@ def build_discover(c, lib, r, rng, match, out, name):
             if m and any(t.get("uri") == m["uri"] for t in out["tracks"]):
                 continue
             item = {"artist": cd["name"], "track": x["title"], "uri": m and m["uri"], "plays": 0, "seed": seed,
-                    "genres": tags[:3], "fans": cd.get("fans"), "sources": sorted(cd["sources"]),
+                    "genres": tags[:3], "fans": cd.get("fans"), "dz_album": x["album_id"], "sources": sorted(cd["sources"]),
                     "why": f"like {seed}" + (f" · {genre}" if genre else "")}
             if out["spotify"] and not m:
                 out["unmatched"].append(item)
@@ -1088,9 +1098,24 @@ def job():
     return dict(JOB)
 
 
+def _library_ids(names):
+    """The library id of every name that is in it (the page shows the rules' artists with their photos)."""
+    if not names or not dbmod.DB_PATH.exists():
+        return {}
+    lib = dbmod.connect()
+    try:
+        rows = ((n, lib.execute("SELECT id FROM artists WHERE key = ?", (dbmod.norm(n),)).fetchone()) for n in names)
+        return {n: r[0] for n, r in rows if r}
+    finally:
+        lib.close()
+
+
 def overview():
     can_search, can_save, why = spotify_ready()
-    return {"builders": builders(), "defaults": DEFAULTS, "templates": list(TEMPLATES), "job": job(),
+    bs = builders()
+    return {"builders": bs, "artists": _library_ids({n for b in bs for k in ("artists", "exclude_artists")
+                                                     for n in b["rules"][k]}),
+            "defaults": DEFAULTS, "templates": list(TEMPLATES), "job": job(),
             "spotify": {"search": can_search, "save": can_save, "why": why,
                         "scopes_missing": spotify.missing_scopes() if spotify.connected() else []},
             "discovery": not discovery_off()}

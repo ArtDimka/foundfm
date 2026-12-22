@@ -295,6 +295,14 @@ class TestHistoryRules(Base):
         self.assertEqual(a, b)
         self.assertEqual(sorted(a), sorted(self.names(self.run_rules({"sort": "plays", "per_artist": 5}))))
 
+    def test_rule_artists_come_with_their_library_ids(self):
+        name = self.names(self.run_rules({"mode": "history"}), "artist")[0]
+        pl.put_builder("mine", "Mine", {"exclude_artists": [name, "Nobody, The Unknown"]})
+        o = pl.overview()
+        mine = next(b for b in o["builders"] if b["name"] == "mine")
+        self.assertEqual(mine["rules"]["exclude_artists"], [name, "Nobody, The Unknown"])   # a comma does not split a name
+        self.assertEqual(list(o["artists"]), [name])
+
     def test_bad_rules_are_refused(self):
         for bad in ({"mode": "x"}, {"sort": "x"}, {"size": "lots"}, {"min_plays": -1}):
             with self.assertRaises(pl.Bad):
@@ -357,6 +365,12 @@ class TestDiscover(DiscoverBase):
         self.assertEqual(len(p["tracks"]), 3)
         self.assertEqual(len(set(self.names(p, "artist"))), 3)
         self.assertTrue(all(t["seed"] == "Seed One" for t in p["tracks"]))
+
+    def test_covers_only_for_albums_of_a_preview(self):
+        p = self.disc(artists=["Seed One"], per_seed=3)
+        self.assertEqual({t["dz_album"] for t in p["tracks"]}, {9})
+        self.assertTrue(pl.has_cover(9))
+        self.assertFalse(pl.has_cover(10))
 
     def test_six_per_genre(self):
         for i in range(7, 12):

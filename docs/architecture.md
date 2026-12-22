@@ -84,7 +84,8 @@ A track has no image of its own: `image_for` walks `_track_chain` (top album, th
 that is not a miss. `X-Img-Final: 0` marks a borrowed fallback or no image for a track; the client keeps those for
 20 s only (`tmpCache`), final answers for the session (`urlCache`). Track images are sent `no-cache` with an `ETag`
 (file name, mtime, size, final flag), so the browser revalidates (304) instead of holding yesterday's fallback;
-artist and album images keep `max-age=86400`, bust by `?v=` after a refresh. In edit mode a track's **Cover** label
+artist and album images keep `max-age=86400`, bust by `?v=` after a refresh. `/img/deezer/<album id>` is the cover of a
+found track in a playlist preview; ids that are in no preview (`playlists.has_cover`) get a 404. In edit mode a track's **Cover** label
 is its top album's (or artist's) image and its queue state, so the page waits for the cover like for any refresh.
 
 `PLACEHOLDERS` holds the md5 of Deezer's grey "no picture" silhouettes: `_fetch_image` treats such a download as nothing
@@ -398,8 +399,9 @@ defaults, Spotify readiness, job), `GET playlists/preview?name=`; `POST playlist
 
 Plain JavaScript, hash routing, no framework or build. `app.js` renders the pages and exposes `window.FFM`;
 `admin.js` adds edit mode and the Clean-up, History and Spotify pages through two hooks (`FFM_PAGES`, `FFM_ADMIN`);
-`playlists.js` adds the Playlists page the same way (the rule form shows the history or discover fields by
-`data-mode`). Charts are
+`controls.js` has the form controls (stepper, segments, date picker, artist / genre picker): each keeps its value in an
+`<input data-k>` and sends `change`, so a page reads the form without knowing the control. `playlists.js` adds the Playlists page the same way (the rule form shows the history or discover groups by
+`data-mode`; beside it the preview with its actions, one of them accented: the next step). Charts are
 hand-written SVG. Nothing is loaded from a CDN.
 
 The *About* block shows MusicBrainz data, or `discogsAbout` (labelled "From Discogs", with "Data provided by Discogs"
@@ -421,7 +423,7 @@ title of their own, `route()` sets `#ptitle` from the active nav link. Below 118
 The Artists and Albums pages use the full width too, with the overview's `artistCard` / `albumCard` in a smaller grid
 (`.at-grid`), and the Tracks page with its `trackRow` in CSS columns (`.tr-list`); in edit mode its whole row is
 the checkbox (`.mark`). The Stats page (`pStats`, `drawStats`) uses the overview's block and `calendar`; `weekGrid` draws
-weekday by hour with the sums on two sides. Calendars and this page's charts share seven shades of
+weekday by hour with the sums on two sides. Calendars, charts and bars on all pages share seven shades of
 the accent (`--h1`…`--h7`): `shades` ranks cells, `barShade` goes by the share of the maximum.
 
 The artist, album and track pages (`artistPage`, `albumPage`, `trackPage`) share the top block with the cover, facts and history

@@ -149,7 +149,7 @@ function axisLabel(k, unit) {
   const [, m, d] = k.split('-'); return `${+d} ${MON[+m - 1]}`;
 }
 // fit: W and h are the real pixels of the container, so labels are spaced by width and long month axes carry years only
-function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false, shaded = false } = {}) {
+function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false } = {}) {
   if (!items.length) return '<div class="muted" style="padding:30px 0;text-align:center">No scrobbles in this period</div>';
   const L = fit ? 40 : 44, R = fit ? 0 : 6, B = 22, T = 8, pw = W - L - R, ph = h - B - T;
   const max = Math.max(...items.map(i => i.c), 1), step = Math.max(1, niceStep(max)), top = Math.ceil(max / step) * step;
@@ -167,7 +167,7 @@ function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles'
     const x = L + i * bw, bh = (it.c / top) * ph, tip = `<b>${fmt(it.c)}</b> ${noun} · ${keyLabel(it.k, unit)}`;
     // a chart with a handful of slots must not turn into one wall of colour: bars are at most 56 units wide, centred in their slot
     const bwid = Math.max(Math.min(bw - gap, 56), 1);
-    if (it.c > 0) bars += `<rect class="b${shaded ? ' ' + barShade(it.c, max) : ''}" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
+    if (it.c > 0) bars += `<rect class="b ${barShade(it.c, max)}" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
     bars += `<rect class="hit" ${link ? `data-go="${esc(link(it))}" style="cursor:pointer"` : ''} data-tip="${esc(tip)}" x="${x}" y="${T}" width="${bw}" height="${ph}"/>`;
     const label = years ? (it.k.endsWith('-01') && +it.k.slice(0, 4) % yearStep === 0 ? it.k.slice(0, 4) : '') : i % every === 0 ? axisLabel(it.k, unit) : '';
     if (label) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(label)}</text>`;
@@ -365,7 +365,7 @@ function shades(values) {
   return n => (!n ? 0 : n === max ? 7 : 1 + lim.filter(l => n > l).length);
 }
 const barShade = (n, max) => 'l' + Math.max(2, Math.ceil(n / max * 7));
-const ovBar = (c, max, shaded) => `<span class="bar"><u${shaded ? ` class="${barShade(c, max)}"` : ''} style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
+const ovBar = (c, max) => `<span class="bar"><u class="${barShade(c, max || 1)}" style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
 const ovCover = (id, name, artist) => `<div class="cv">${art('track', id, name, 'sq', 56)}${playLink('pb', 'track', name, artist)}</div>`;
 const ovTitle = (id, name, artistId, artist) => `<div class="tx"><b class="t">${link('track', id, name)}</b>${artist ? `<i class="s">${link('artist', artistId, artist)}</i>` : ''}</div>`;
 function latestRow(it, date = true) {
@@ -559,7 +559,7 @@ async function pStats(token) {
       ${total ? weekGrid(dist) : '<div class="muted">No scrobbles in this period</div>'}</section>
     <div class="ov-sec st-cols">
       <section><div class="ov-h"><h2>Top genres</h2><span class="range">${esc(r.label)}</span></div>
-        ${gen.items.length ? `<div class="ov-list">${gen.items.map(g => `<div class="lr gr"><span class="t">${esc(g.name)}</span>${ovBar(g.c, gen.items[0].c, true)}<span class="cn">${fmt(g.c)}</span></div>`).join('')}</div>
+        ${gen.items.length ? `<div class="ov-list">${gen.items.map(g => `<div class="lr gr"><span class="t">${esc(g.name)}</span>${ovBar(g.c, gen.items[0].c)}<span class="cn">${fmt(g.c)}</span></div>`).join('')}</div>
         <p class="muted st-note">From MusicBrainz tags of ${Math.round(gen.coverage * 100)}% of scrobbles</p>` : `<div class="muted">${total ? 'Genres appear as MusicBrainz lookups complete.' : 'No scrobbles in this period'}</div>`}</section>
       <section><div class="ov-h"><h2>Year by year</h2></div>
         <div class="ov-list"><div class="lr yr yr-h"><span>Year</span><span class="cn">Scrobbles</span><span class="cn">Artists</span><span class="cn">Tracks</span><span class="ta">Top artist</span><span class="ta al">Top album</span></div>
@@ -574,7 +574,7 @@ function drawStats() {
   years.hidden = cal; $('#stcal').hidden = !cal; $('#hy').classList.toggle('off', !cal);
   const chart = (el, items, opt) => { el.innerHTML = barChart(items, { W: el.clientWidth, h: el.clientHeight, fit: true, ...opt }); };
   if (cal) { const box = $('#stcal .ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight, ST.span, ST.heat); }
-  else chart(years, ST.years, { unit: 'year', shaded: true, link: it => '#/stats?year=' + it.k });
+  else chart(years, ST.years, { unit: 'year', link: it => '#/stats?year=' + it.k });
 }
 // weekday by hour, with the sum of every hour above its column and of every weekday beside its row
 function weekGrid({ grid, hours, weekdays }) {
@@ -584,7 +584,7 @@ function weekGrid({ grid, hours, weekdays }) {
   const tip = (n, what) => `data-tip="${esc(`<b>${fmt(n)}</b> scrobble${n === 1 ? '' : 's'} · ${what}`)}"`, span = h => `${hh(h)}:00–${hh(h + 1)}:00`;
   const top = hours.map((n, h) => `<span class="wh" style="grid-area:1/${h + 2}" ${tip(n, span(h))}><u class="${barShade(n, mh)}" style="height:${n / mh * 100}%"></u></span>
     <span class="hl${h % 6 ? ' x' : ''}" style="grid-area:9/${h + 2}">${hh(h)}</span>`).join('');
-  const rows = grid.map((r, d) => `<span class="wd" style="grid-area:${d + 2}/1">${days[d]}</span>${r.map((n, h) => `<i class="l${shade(n)}" style="grid-area:${d + 2}/${h + 2}" ${tip(n, `${days[d]} ${span(h)}`)}></i>`).join('')}<span class="ws" style="grid-area:${d + 2}/26">${ovBar(weekdays[d], md, true)}<b>${fmt(weekdays[d])}</b><em>${Math.round(weekdays[d] / total * 100)}%</em></span>`).join('');
+  const rows = grid.map((r, d) => `<span class="wd" style="grid-area:${d + 2}/1">${days[d]}</span>${r.map((n, h) => `<i class="l${shade(n)}" style="grid-area:${d + 2}/${h + 2}" ${tip(n, `${days[d]} ${span(h)}`)}></i>`).join('')}<span class="ws" style="grid-area:${d + 2}/26">${ovBar(weekdays[d], md)}<b>${fmt(weekdays[d])}</b><em>${Math.round(weekdays[d] / total * 100)}%</em></span>`).join('');
   return `<div class="wkg">${top}${rows}</div>`;
 }
 
@@ -772,7 +772,7 @@ async function route() {
     else html = '<div class="err">Page not found</div>';
     if (html === null || token !== tokenNow) return;
     app.innerHTML = html;
-    app.classList.toggle('wide', ['overview', 'stats', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track'].includes(page));
+    app.classList.toggle('wide', ['overview', 'stats', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track', 'playlists'].includes(page));
     drawPage();
     hookImages(app);
     window.FFM_ADMIN?.afterRender?.(page, query);
@@ -794,7 +794,7 @@ async function reload(goto) {
   lastCard();
   if (goto && location.hash !== goto) location.hash = goto; else await rerender();
 }
-window.FFM = { api, esc, fmt, link, sec, route: () => route(), rerender, forget, reload, bumpImg, tz: () => TZ };
+window.FFM = { api, esc, fmt, link, sec, art, hookImages, PLAY, route: () => route(), rerender, forget, reload, bumpImg, tz: () => TZ };
 addEventListener('hashchange', route);
 
 /* the sidebar's last scrobble; a newer one also moves the periods, which are counted back from it */
