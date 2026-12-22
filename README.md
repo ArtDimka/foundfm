@@ -135,7 +135,7 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
 A preview shows what will change before anything is saved. It is one undoable step like any other edit.
 
 **Deleting whole tracks.** In edit mode a click on a row of the Tracks page marks that track (the cover opens it), and
-every track in an artist's top tracks and in an album's tracklist has a checkbox. Mark any number of tracks, on one page or across pages, then press **Delete…** in the
+so does a click on a row of an album's tracklist or an artist's top tracks (the name opens it). Mark any number of tracks, on one page or across pages, then press **Delete…** in the
 bar at the bottom: the confirmation lists each track with its total scrobble count (all years, not the period
 shown) and one rebuild removes them all, undoable in one click. A track page has **Delete track…** for a single
 one. The delete covers the plays the track has now; if you play it again later (Spotify), those

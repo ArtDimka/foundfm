@@ -44,7 +44,6 @@ function api(path, params, { fresh = false } = {}) {
 
 let S = null;          // /api/summary
 let YEARS = [];        // /api/years items
-const SING = { artists: 'artist', albums: 'album', tracks: 'track' };
 
 /* ---------------------------------------------------------------- period */
 const PERIODS = [['7d', '7D', 7], ['1m', '1M', 30], ['3m', '3M', 91], ['6m', '6M', 182], ['12m', '12M', 365], ['all', 'All', 0]];
@@ -226,38 +225,7 @@ document.addEventListener('change', e => {
 /* ---------------------------------------------------------------- components */
 const link = (kind, id, text, cls = '') => `<a href="#/${kind}/${id}" class="${cls}">${esc(text)}</a>`;
 
-function rows(items, type, max) {
-  const k = SING[type];
-  return `<div class="rows">${items.map(it => { const pk = k === 'track' && window.FFM_ADMIN ? FFM_ADMIN.pick(it) : ''; return `
-    <div class="row${pk ? ' pk' : ''}">
-      ${pk}<span class="rk">${it.rank}</span>
-      ${art(k, it.id, it.name, 'sq')}
-      <div class="tx"><b>${link(k, it.id, it.name)}</b>${it.artist ? `<i>${link('artist', it.artist_id, it.artist)}</i>` : ''}</div>
-      <div class="bar"><u style="width:${Math.max(2, (it.c / (max || 1)) * 100)}%"></u></div>
-      <span class="cn">${fmt(it.c)}</span>
-    </div>`; }).join('')}</div>`;
-}
-function cards(items, type, cls = '') {
-  const k = SING[type];
-  return `<div class="grid ${cls}">${items.map(it => `
-    <a class="card" href="#/${k}/${it.id}">
-      ${art(k, it.id, it.name, 'sq', 120)}
-      <div class="nm">${esc(it.name)}</div>
-      ${it.artist ? `<div class="sub">${esc(it.artist)}</div>` : ''}
-      <div class="ct">${fmt(it.c)} scrobbles</div>
-    </a>`).join('')}</div>`;
-}
-function histList(items, { head = true } = {}) {
-  if (!items.length) return '<div class="muted" style="padding:24px 10px">Nothing found</div>';
-  return `<div class="hist">${head ? `<div class="hr head"><span></span><span>Track</span><span>Artist</span><span>Album</span><span style="text-align:right">Scrobbled</span>${window.FFM_ADMIN?.on() ? '<span></span>' : ''}</div>` : ''}${items.map(it => `
-    <div class="hr">
-      ${art('track', it.track_id, it.track, 'sq', 36)}
-      <span class="tt">${link('track', it.track_id, it.track)}</span>
-      <span class="ar col">${link('artist', it.artist_id, it.artist)}</span>
-      <span class="al">${it.album_id ? link('album', it.album_id, it.album) : ''}</span>
-      <span class="when" title="${esc(fdt(it.ts))}${it.source ? ` · from ${it.source === 'spotify:import' ? 'Spotify history import' : 'Spotify'}` : ''}">${it.source ? '<i class="src" aria-label="from Spotify">●</i> ' : ''}${esc(fdt(it.ts))}</span>${window.FFM_ADMIN ? FFM_ADMIN.rowTool(it) : ''}
-    </div>`).join('')}</div>`;
-}
+const plays = n => `${fmt(n)} scrobble${n === 1 ? '' : 's'}`;
 const sec = (title, body, more) => `<section class="sec"><div class="sec-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>${body}</section>`;
 const tile = (v, l, title = '') => `<div class="tile"${title ? ` title="${esc(title)}"` : ''}><b class="num">${v}</b><span>${l}</span></div>`;
 function dur(L) {   // L = {est_seconds, coverage}
@@ -322,8 +290,12 @@ function aboutBlock(kind, m, dg, dgOn, dgUpd, dz) {
       + MBF('ISRC', (m.isrcs || []).join(', ')) + MBF('Work', (m.works || []).join(', ')) + MBF('Note', m.disambiguation)
       + MBF('Credits', (m.credits || []).map(c => `${c.name} (${c.role})`).join(', '));
   }
-  const links = (m.links || []).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.type)}</a>`).join('');
-  const rel = kind === 'track' && m.releases?.length ? `<div class="kv"><span>Releases</span><b>${m.releases.map(r => esc([r.title, r.date].filter(Boolean).join(' · '))).join('<br>')}</b></div>` : '';
+  // several links of one type are told apart by their site
+  const links = (m.links || []).map((l, i, all) => { const many = all.filter(x => x.type === l.type).length > 1; return `<a ${many ? 'class="host" ' : ''}href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.type)}">${esc(many ? host(l.url) : l.type)}</a>`; }).join('');
+  // editions under one title are one line, with the earliest date (the API sends only the first few releases, so no count)
+  const eds = new Map();
+  (kind === 'track' && m.releases || []).forEach(r => { const x = eds.get(r.title) || { date: '' }; if (r.date && (!x.date || r.date < x.date)) x.date = r.date; eds.set(r.title, x); });
+  const rel = eds.size ? `<div class="kv"><span>Releases</span><b>${[...eds].map(([t, x]) => esc([t, x.date].filter(Boolean).join(' · '))).join('<br>')}</b></div>` : '';
   const tl = '';  // the album tracklist lives in the Tracks section (albumTracks)
   return sec('About', `<div class="about">${chips(m.genres, 'g')}${chips((m.tags || []).filter(t => !(m.genres || []).includes(t)), 't')}
     <div class="kvs">${kv}${rel}</div>${tl}
@@ -413,9 +385,9 @@ async function pOverview(token) {
     </section>`;
 }
 const artistCard = (a, size) => `<div class="ov-at"><div class="cv">${art('artist', a.id, a.name, 'sq', size)}${playLink('pbtn', 'artist', a.name)}</div>
-        <b>${link('artist', a.id, a.name)}</b><i>${fmt(a.c)} scrobbles</i></div>`;
+        <b>${link('artist', a.id, a.name)}</b><i>${plays(a.c)}</i></div>`;
 const albumCard = (a, size) => `<div class="ov-al"><div class="cv">${art('album', a.id, a.name, 'sq', size)}${playLink('pbtn', 'album', a.name, a.artist || a.by)}</div>
-        <b>${link('album', a.id, a.name)}</b>${a.artist ? `<i class="by">${link('artist', a.artist_id, a.artist)}</i>` : ''}<i>${fmt(a.c)} scrobbles</i></div>`;
+        <b>${link('album', a.id, a.name)}</b>${a.artist ? `<i class="by">${link('artist', a.artist_id, a.artist)}</i>` : ''}<i>${plays(a.c)}</i></div>`;
 const ovBar = (c, max) => `<span class="bar"><u style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
 const ovCover = (id, name, artist) => `<div class="cv">${art('track', id, name, 'sq', 56)}${playLink('pb', 'track', name, artist)}</div>`;
 const ovTitle = (id, name, artistId, artist) => `<div class="tx"><b class="t">${link('track', id, name)}</b>${artist ? `<i class="s">${link('artist', artistId, artist)}</i>` : ''}</div>`;
@@ -464,15 +436,18 @@ function calendar(W, H) {
   }
   return `<div class="ov-calg" style="grid-template:${TOP}px repeat(7,${cell}px)/${LBL}px repeat(${weeks},${wide}px);gap:${GAP}px">${out}</div>`;
 }
-function drawOverview() {
-  const chart = $('#ovchart'), cal = $('#ovcal');
-  if (!chart || !OV) return;
-  document.querySelectorAll('.ov-rail').forEach(el => {
+// a rail shows as many cards as fit one row
+function fitRails() {
+  document.querySelectorAll('.ov-rail[data-min]').forEach(el => {
     const gap = parseFloat(getComputedStyle(el).columnGap);
     const n = Math.max(+el.dataset.least, Math.floor((el.clientWidth + gap) / (+el.dataset.min + gap)));
     el.style.setProperty('--n', n);
     [...el.children].forEach((c, i) => { c.hidden = i >= n; });
   });
+}
+function drawOverview() {
+  const chart = $('#ovchart'), cal = $('#ovcal');
+  if (!chart || !OV) return;
   document.querySelectorAll('#ovtabs button').forEach(b => b.classList.toggle('on', b.dataset.v === ovView));
   chart.hidden = ovView !== 'chart'; cal.hidden = ovView !== 'cal';
   if (!chart.hidden) chart.innerHTML = barChart(OV.tl, { unit: OV.unit, W: chart.clientWidth, h: chart.clientHeight, fit: true });
@@ -482,10 +457,11 @@ document.addEventListener('click', e => {
   const b = e.target.closest('#ovtabs button');
   if (b) { ovView = b.dataset.v; drawOverview(); }
 });
+const drawPage = () => { fitRails(); drawOverview(); drawHistory(); };
 let ovWidth = 0;
 new ResizeObserver(([e]) => {
   const w = Math.round(e.contentRect.width);
-  if (w !== ovWidth) { ovWidth = w; drawOverview(); }
+  if (w !== ovWidth) { ovWidth = w; drawPage(); }
 }).observe($('#app'));
 
 const PAGE = 48;   // whole rows of cards at 12, 8, 6, 4 and 3 columns
@@ -622,51 +598,100 @@ async function pEntity(kind, id, token) {
     ${kind === 'artist' ? `<div><b class="num">${fmt(e.unique_tracks)}</b><span>Different tracks</span></div>` : ''}
     <div title="${esc(dur(e.listened)[1])}"><b class="num">${esc(dur(e.listened)[0])}</b><span>Time listened</span></div>
     <div><b>${fdate(e.first_ts)}</b><span>First scrobble</span></div><div><b>${fdate(e.last_ts)}</b><span>Latest scrobble</span></div></div>`;
-  let body = '';
-  if (kind === 'artist') {
-    const mx = e.top_tracks[0]?.c || 1;
-    const allT = e.unique_tracks > 12 ? [`#/tracks?artist_id=${id}`, `All ${fmt(e.unique_tracks)} tracks`] : null;
-    const allA = e.unique_albums > 6 ? [`#/albums?artist_id=${id}`, `All ${fmt(e.unique_albums)} albums`] : null;
-    body += `<div class="cols">${sec('Top tracks', rows(e.top_tracks.slice(0, 12).map((t, i) => ({ ...t, rank: i + 1, artist: null })), 'tracks', mx), allT)}
-      ${sec('Albums', e.albums.length ? cards(e.albums.slice(0, 6).map(a => ({ ...a, artist: null })), 'albums', 'g3') : '<div class="muted">No albums tagged</div>', allA)}</div>`;
-  } else if (kind === 'album') {
-    ALB = e; albSort = 'album';
-    body += `<div id="albtracks">${albumTracks()}</div>`;
-  } else if (e.albums.length) {
-    body += sec('Appears on', rows(e.albums.map((a, i) => ({ ...a, rank: i + 1, artist: e.artist, artist_id: e.artist_id })), 'albums', e.albums[0].c));
-  }
   if (e.discogs_updating) pollDiscogs(kind, id, token);
-  return `<div class="ent">${art(kind, e.id, e.name, 'sq', 200)}<div class="meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : ''}</div></div>
-    ${sec('Listening history', `<div class="chart">${barChart(tl.items, { unit: 'month' })}</div>`)}
-    ${body}
-    ${aboutBlock(kind, e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}
-    ${sec('Recent scrobbles', histList(rec.items, { head: false }), [`#/scrobbles?${kind}_id=${id}`, `All ${fmt(e.total)} scrobbles`])}`;
+  const edit = window.FFM_ADMIN ? FFM_ADMIN.entityBar(kind, e) : '';
+  HIST = tl.items;
+  const top = entityTop(kind, e, by, facts, edit);
+  if (kind === 'album') return albumPage(e, rec.items, top);
+  if (kind === 'track') return trackPage(e, rec.items, top, token);
+  return artistPage(e, rec.items, top);
 }
 
 /* album page: the release's tracklist (MusicBrainz, else Discogs, else Deezer) merged with the scrobbles; played tracks lit, never played dimmed */
-let ALB = null, albSort = 'album';
+let ALB = null, albSort = 'album', HIST = [];
+// the block on top of an artist's, album's or track's page: cover, facts, listening history (drawn by drawHistory)
+function entityTop(kind, e, by, facts, edit) {
+  return `<section class="al-top">
+      <div class="al-cover">${art(kind, e.id, e.name, 'sq', 280)}${playLink('pbtn', kind, e.name, e.artist)}</div>
+      <div class="al-meta"><div class="kind">${kind}</div><h1>${esc(e.name)}</h1>${by}${facts}${edit}</div>
+      <div class="al-hist"><div class="ov-lb">Listening history</div><div class="ov-pane" id="alhist"></div></div>
+    </section>`;
+}
+const recentRow = (it, cls, cells, time) => {
+  const tool = window.FFM_ADMIN ? FFM_ADMIN.rowTool(it) : '';
+  return `<div class="lr sc ${cls}${tool ? ' ed' : ''}">${cells}<time><span>${it.source ? '<i class="src" title="From Spotify">●</i> ' : ''}${esc(time)}</span></time>${tool}</div>`;
+};
+/* artist page: one row of albums, then top tracks, scrobbles, About */
+function artistPage(e, recent, top) {
+  const albums = e.albums.length ? `<div class="al-albums">${sec('Albums', `<div class="ov-rail al-rail" data-min="160" data-least="3">${e.albums.map(a => albumCard({ ...a, by: e.name }, 160)).join('')}</div>`,
+    [`#/albums?artist_id=${e.id}`, `All ${fmt(e.unique_albums)}`])}</div>` : '';
+  const tracks = e.top_tracks.slice(0, 12).map((t, i) => tlRow({ ...t, n: i + 1 }, e.top_tracks[0].c, { pk: window.FFM_ADMIN?.pick({ id: t.id, name: t.name, artist: e.name }) })).join('');
+  const rec = recent.map(it => recentRow(it, 'ra', `<b class="t">${link('track', it.track_id, it.track)}</b><span class="m">${it.album_id ? link('album', it.album_id, it.album) : ''}</span>`, fdt(it.ts))).join('');
+  return `${top}${albums}<div class="al-cols">${sec('Top tracks', `<div class="ov-list">${tracks}</div>`, [`#/tracks?artist_id=${e.id}`, `All ${fmt(e.unique_tracks)}`])}
+      ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?artist_id=${e.id}`, `All ${fmt(e.total)}`])}
+      ${aboutBlock('artist', e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}</div>`;
+}
+/* track page: the albums it was scrobbled from (and the scrobbles without one), the artist's top tracks with this one
+   marked, its scrobbles, About */
+async function trackPage(e, recent, top, token) {
+  const all = (await api('/api/top', { type: 'tracks', limit: 200, artist_id: e.artist_id })).items;
+  if (token !== tokenNow) return null;
+  const bare = e.total - e.albums.reduce((n, a) => n + a.c, 0), split = e.albums.length + (bare > 0) > 1;
+  const max = Math.max(bare, ...e.albums.map(a => a.c));
+  const albums = e.albums.map(a => `<div class="lr ap"><div class="cv">${art('album', a.id, a.name, 'sq', 48)}${playLink('pb', 'album', a.name, e.artist)}</div>
+      <b class="t">${link('album', a.id, a.name)}</b>${ovBar(a.c, max)}<span class="cn">${fmt(a.c)}</span></div>`).join('')
+    + (bare > 0 ? `<div class="lr ap"><div class="cv none"></div><span class="muted">No album</span>${ovBar(bare, max)}<span class="cn">${fmt(bare)}</span></div>` : '');
+  // the first twelve, and this track when it stands lower
+  const more = all.filter((t, i) => i < 12 || t.id === e.id).map(t => tlRow({ ...t, n: t.rank }, all[0].c, { here: t.id === e.id })).join('');
+  const day = ts => new Date(isoFmt.format(ts * 1000)).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+  const rec = recent.map(it => recentRow(it, 'rt', `<b class="t">${fdate(it.ts)}</b><span class="m">${!split ? day(it.ts) : it.album_id ? link('album', it.album_id, it.album) : 'No album'}</span>`, fdt(it.ts).split(' ').at(-1))).join('');
+  return `${top}<div class="al-cols"><div class="al-main">${sec('Albums', `<div class="ov-list">${albums}</div>`)}
+      ${sec(`More by ${link('artist', e.artist_id, e.artist)}`, `<div class="ov-list">${more}</div>`, [`#/tracks?artist_id=${e.artist_id}`, 'All tracks'])}</div>
+      ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?track_id=${e.id}`, `All ${fmt(e.total)}`])}
+      ${aboutBlock('track', e.mb)}</div>`;
+}
+function albumPage(e, recent, top) {
+  if (ALB?.id !== e.id) albSort = 'album';
+  ALB = e;
+  // everything here has this cover, artist and album, so a scrobble is its track and time
+  const rec = recent.map(it => recentRow(it, 'rc', `<b class="t">${link('track', it.track_id, it.track)}</b>`, fdt(it.ts))).join('');
+  return `${top}    <div class="al-cols"><div id="albtracks">${albumTracks()}</div>
+      ${sec('Recent scrobbles', `<div class="ov-list">${rec}</div>`, [`#/scrobbles?album_id=${e.id}`, `All ${fmt(e.total)}`])}
+      ${aboutBlock('album', e.mb, e.discogs, e.discogs_on, e.discogs_updating, e.deezer)}</div>`;
+}
+function drawHistory() {
+  const el = $('#alhist');
+  if (el) el.innerHTML = barChart(HIST, { unit: 'month', W: el.clientWidth, h: el.clientHeight, fit: true });
+}
 // one track under two spellings: letters and digits only, no "feat. …" / "п.у. …", ё = е
 const tkey = s => (s || '').replace(/\s*[\(\[]?\s*(feat\.?|ft\.?|featuring|п\.\s?у\.|при уч\.?|при участии)(?![\p{L}]).*$/iu, '')
   .normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
-function albumTracks() {
-  const e = ALB, tl = e.mb?.tracklist || e.discogs?.tracklist || e.deezer?.tracklist || [];
+// list: the release's tracks with their plays (without a tracklist: the scrobbled ones), extra: scrobbled, not on the release
+function albumParts(e) {
+  const tl = e.mb?.tracklist || e.discogs?.tracklist || e.deezer?.tracklist || [];
   const plays = new Map();
   e.tracks.forEach(t => { const k = tkey(t.name), p = plays.get(k); if (p) p.c += t.c; else plays.set(k, { id: t.id, name: t.name, c: t.c }); });
   const used = new Set();
   let list = tl.map(t => { const p = plays.get(tkey(t.title)); if (p) used.add(tkey(t.title)); return { n: t.n, name: t.title, len: t.length, c: p ? p.c : 0, id: p?.id }; });
-  const extra = [...plays.entries()].filter(([k]) => !used.has(k)).map(([, p]) => p).sort((a, b) => b.c - a.c);
-  if (!tl.length) list = extra.map((p, i) => ({ ...p, n: i + 1 }));
+  let extra = [...plays.entries()].filter(([k]) => !used.has(k)).map(([, p]) => p).sort((a, b) => b.c - a.c);
+  if (!tl.length) { list = extra.map((p, i) => ({ ...p, n: i + 1 })); extra = []; }
+  const note = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>` : '';
+  return { tl, list, extra, note };
+}
+// pk: edit mode, a click on the row marks the track and its name stays a link; here: the track whose page this is; len: the list knows track lengths
+const tlRow = (t, max, { pk = '', here = false, len = false } = {}) => `<div class="lr al-tr${len ? ' ln' : ''}${t.c ? '' : ' off'}${pk ? ' pick' : ''}${here ? ' here' : ''}">${pk ? `<label class="mark">${pk}</label>` : ''}<span class="n">${t.n}</span><b class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</b>
+    ${t.c ? ovBar(t.c, max) : '<span></span>'}${len ? `<span class="len">${mmss(t.len)}</span>` : ''}<span class="cn">${t.c ? fmt(t.c) : ''}</span></div>`;
+function albumTracks() {
+  const e = ALB, { tl, extra, note, ...parts } = albumParts(e);
+  let list = parts.list;
   const played = list.filter(t => t.c).length;
   if (albSort === 'plays') list = [...list.filter(t => t.c).sort((a, b) => b.c - a.c || a.n - b.n), ...list.filter(t => !t.c)];
-  const adm = !!window.FFM_ADMIN?.on();
-  const row = t => { const pk = !adm ? '' : t.id ? FFM_ADMIN.pick({ id: t.id, name: t.name, artist: e.artist }) : '<span></span>'; return `<div class="atr${t.c ? '' : ' off'}${pk ? ' pk' : ''}">${pk}<span class="n">${t.n}</span><span class="t">${t.id ? link('track', t.id, t.name) : esc(t.name)}</span>
-    <span class="len">${mmss(t.len)}</span><span class="pl">${t.c ? fmt(t.c) : ''}</span></div>`; };
+  const max = Math.max(...list.map(t => t.c), ...extra.map(t => t.c), 1);
+  const row = t => tlRow(t, max, { len: true, pk: t.id && window.FFM_ADMIN?.pick({ id: t.id, name: t.name, artist: e.artist }) });
   const head = tl.length ? `<span class="muted atr-sum">${played} of ${tl.length} played</span>` : '';
   const sw = tl.length ? `<div class="seg" id="albsort"><button data-as="album" class="${albSort === 'album' ? 'on' : ''}">Album order</button><button data-as="plays" class="${albSort === 'plays' ? 'on' : ''}">Most played</button></div>` : '';
-  const more = tl.length && extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
-  const dgNote = !e.mb?.tracklist && e.discogs?.tracklist?.length ? `<p class="muted dg-src">Tracklist and lengths: data provided by <a href="${esc(e.discogs.url)}" target="_blank" rel="noopener">Discogs</a>.</p>`
- : '';
-  return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="atrs">${list.map(row).join('')}${more}</div>${dgNote}</section>`;
+  const more = extra.length ? `<div class="atr-x">Also scrobbled from this album</div>${extra.map(p => row({ ...p, n: '' })).join('')}` : '';
+  return `<section class="sec"><div class="sec-h"><h2>Tracks ${head}</h2>${sw}</div><div class="ov-list">${list.map(row).join('')}${more}</div>${note}</section>`;
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('#albsort button');
@@ -735,8 +760,8 @@ async function route() {
     else html = '<div class="err">Page not found</div>';
     if (html === null || token !== tokenNow) return;
     app.innerHTML = html;
-    app.classList.toggle('wide', ['overview', 'scrobbles', 'artists', 'albums', 'tracks'].includes(page));
-    if (page === 'overview') drawOverview();
+    app.classList.toggle('wide', ['overview', 'scrobbles', 'artists', 'albums', 'tracks', 'artist', 'album', 'track'].includes(page));
+    drawPage();
     hookImages(app);
     window.FFM_ADMIN?.afterRender?.(page, query);
     if (page === 'stats') bindStats();
