@@ -8,30 +8,40 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="top">
-  <div class="top-in">
-    <a class="logo" href="#/"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M9 22V10h3v12zm5 0V6h3v16zm5 0v-9h3v9z" fill="var(--bg)"/></svg><span>FoundFM</span></a>
+<div class="shell">
+<aside class="side">
+    <a class="brand" href="#/" aria-label="FoundFM"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--accent)"/><path d="M9 22V10h3v12zm5 0V6h3v16zm5 0v-9h3v9z" fill="var(--bg)"/></svg><span>FoundFM</span></a>
     <nav id="nav" aria-label="Main">
-      <a href="#/" data-nav="overview">Overview</a>
-      <a href="#/scrobbles" data-nav="scrobbles">Scrobbles</a>
-      <a href="#/artists" data-nav="artists">Artists</a>
-      <a href="#/albums" data-nav="albums">Albums</a>
-      <a href="#/tracks" data-nav="tracks">Tracks</a>
-      <a href="#/stats" data-nav="stats">Stats</a>
-      <a href="#/cleanup" data-nav="cleanup" class="admin-only">Clean-up</a>
-      <a href="#/history" data-nav="history" class="admin-only">History</a>
-      <a href="#/spotify" data-nav="spotify" class="admin-only">Spotify</a>
-      <a href="#/playlists" data-nav="playlists" class="admin-only">Playlists</a>
+      <div class="grp">Library</div>
+      <a href="#/" data-nav="overview" title="Overview" aria-label="Overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z"/></svg><span>Overview</span></a>
+      <a href="#/scrobbles" data-nav="scrobbles" title="Scrobbles" aria-label="Scrobbles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Scrobbles</span></a>
+      <a href="#/artists" data-nav="artists" title="Artists" aria-label="Artists"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Artists</span></a>
+      <a href="#/albums" data-nav="albums" title="Albums" aria-label="Albums"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/></svg><span>Albums</span></a>
+      <a href="#/tracks" data-nav="tracks" title="Tracks" aria-label="Tracks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg><span>Tracks</span></a>
+      <a href="#/playlists" data-nav="playlists" title="Playlists" aria-label="Playlists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h6"/><path d="M14 14.2v6l5-3z"/></svg><span>Playlists</span></a>
+      <a href="#/stats" data-nav="stats" title="Stats" aria-label="Stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg><span>Stats</span></a>
+      <hr>
+      <button id="admintoggle" data-ad="toggle" title="Edit mode: rename, merge, fix albums, change images" aria-label="Edit mode" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19z"/></svg><span>Edit</span></button>
+      <a href="#/cleanup" data-nav="cleanup" class="admin-only" title="Clean-up" aria-label="Clean-up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L16 8M14 4v3M14 11v3M19 9h-3M12 9H9M18 4.5l-.01.01M7 5l-.01.01M20 14l-.01.01"/></svg><span>Clean-up</span></a>
+      <a href="#/history" data-nav="history" class="admin-only" title="History" aria-label="History"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.8"/></svg><span>History</span></a>
+      <a href="#/spotify" data-nav="spotify" class="admin-only" title="Spotify" aria-label="Spotify"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5c4.5-1.6 10.5-1.2 15 1M5.5 13c3.8-1.2 8.7-.9 12.5.8M6.5 16.3c3-.9 6.5-.6 9.5.6"/></svg><span>Spotify</span></a>
+      <a href="#/settings" data-nav="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.8"/><circle cx="9" cy="17" r="2.8"/></svg><span>Settings</span></a>
     </nav>
-    <button id="admintoggle" class="adm-toggle" data-ad="toggle" title="Edit mode: rename, merge, fix albums, change images" aria-label="Toggle edit mode">✎ Edit</button>
+    <div id="last" class="last" hidden></div>
+</aside>
+<div class="main">
+<header class="tb">
+    <h1 id="ptitle">Overview</h1>
     <div class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
       <input id="gsearch" type="search" placeholder="Search artists, albums, tracks" autocomplete="off" spellcheck="false" aria-label="Search">
       <div id="gresults" class="results" hidden></div>
     </div>
-  </div>
 </header>
 <main id="app" class="page"></main>
 <footer class="foot" id="foot"></footer>
+</div>
+</div>
 <div id="tip" class="tip" hidden></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="/app.js"></script>

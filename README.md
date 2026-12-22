@@ -62,11 +62,16 @@ An AI agent doing this for you should follow [AGENTS.md](AGENTS.md).
 
 | Page | What it shows |
 | --- | --- |
-| Overview | Totals, scrobbles over time, top artists / tracks / albums for a period (7D to All, or a year), latest scrobbles, time listened |
-| Scrobbles | Full history, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
-| Artists, Albums, Tracks | Ranked lists with bars, filter, paging; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
+| Overview | Totals, time listened, and scrobbles over time as a chart or a calendar (the chosen year, else the last 52 weeks); top artists, albums, tracks and genres for a period (7D to All, or a year); latest scrobbles |
+| Scrobbles | Full history by day, search by track, artist or album, filter by artist / album / track; a green dot marks plays scrobbled from Spotify |
+| Artists, Albums | Photo / cover grid, most played first, for a period |
+| Tracks | List with covers and bars, most played first, for a period, in up to three columns; `#/albums?artist_id=…` and `#/tracks?artist_id=…` list everything of one artist (all time) |
 | Artist, Album, Track | Rank, first / last scrobble, history chart, top tracks and albums with **All N tracks / All N albums** links, **About** block from MusicBrainz (genres, country, label, release date, links, credits), else Discogs, else Deezer. An album lists the release's tracks in album order (or most played first) with play counts; tracks you never played are dimmed |
 | Stats | Calendar heatmap per year, hour-of-day and weekday charts, top genres, year-by-year table, best day, longest streak |
+
+The sidebar holds the pages and your last scrobble; on a narrow window it shrinks to icons, on a phone it becomes a bar
+at the bottom. The ▶ buttons there and on covers open a Spotify search for that artist, album or track in a new
+tab; FoundFM does not play music itself. **Settings**, at the bottom of the sidebar, hides these buttons (kept per browser).
 
 Periods like 7D or 12M are counted back from your **last scrobble**, not from today, so an old export still
 shows something. Times use the timezone you configure.
@@ -76,8 +81,8 @@ finds *Море* and `зеленый` finds *Зелёный*.
 
 ## Edit mode
 
-Press **✎ Edit** in the header. Edit buttons appear on artist, album and track pages, a delete cross on every
-scrobble row, and three extra pages.
+Press **Edit** in the sidebar. Edit buttons appear on artist, album and track pages, a delete cross on every
+scrobble row, and three extra pages appear below it: Clean-up, History and Spotify.
 
 Next to the edit buttons, small labels show which data FoundFM already has for that artist, album or track. For
 artists and albums they form the *About* chain **MusicBrainz › Discogs › Deezer** plus the image: the source the
@@ -129,8 +134,8 @@ MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keep
 
 A preview shows what will change before anything is saved. It is one undoable step like any other edit.
 
-**Deleting whole tracks.** In edit mode every track in a list (Tracks, an artist's top tracks, an album's tracklist,
-the overview) has a checkbox. Mark any number of tracks, on one page or across pages, then press **Delete…** in the
+**Deleting whole tracks.** In edit mode a click on a row of the Tracks page marks that track (the cover opens it), and
+every track in an artist's top tracks and in an album's tracklist has a checkbox. Mark any number of tracks, on one page or across pages, then press **Delete…** in the
 bar at the bottom: the confirmation lists each track with its total scrobble count (all years, not the period
 shown) and one rebuild removes them all, undoable in one click. A track page has **Delete track…** for a single
 one. The delete covers the plays the track has now; if you play it again later (Spotify), those
@@ -167,7 +172,7 @@ Spotify only lets an app read your listening if you register one yourself (free,
 3. Open the app's **Settings** and copy the **Client ID**. There is no need for the client secret: FoundFM logs in
    with PKCE and never stores one.
 4. Put it in `data/config.json` as `"spotify_client_id": "<your client id>"` and restart the server.
-5. Press **✎ Edit**, open **Spotify**, press **Connect Spotify** and agree. You come back to FoundFM, which checks
+5. Press **Edit**, open **Spotify**, press **Connect Spotify** and agree. You come back to FoundFM, which checks
    right away.
 
 New apps run in Spotify's *Development Mode*: the app owner needs Spotify Premium, and only accounts added under
@@ -209,7 +214,7 @@ switches all Spotify requests off (test instances).
 
 ## Playlists
 
-Press **✎ Edit** and open **Playlists**. Pick a builder, adjust its rules if you like, press **Build preview**, check
+Open **Playlists**. Pick a builder, adjust its rules if you like, press **Build preview**, check
 the list, then **Save to Spotify**. Three builders come ready-made; change their rules freely (**Reset to template**
 brings the shipped ones back), or press **+ New** for your own.
 
@@ -394,7 +399,7 @@ Optional. Put a `data/config.json`, or use environment variables (variables win)
 | `timezone` (IANA name, used by the browser) | `FOUNDFM_TZ` | `UTC` |
 | `timezone_offset_hours` (fixed offset for per-day and per-hour statistics) | `FOUNDFM_TZ_OFFSET_HOURS` | `0` |
 | `contact` (MusicBrainz User-Agent) | `FOUNDFM_CONTACT` | none, lookups off |
-| `username` | `FOUNDFM_USERNAME` | from the CSV file name |
+| `username` | `FOUNDFM_USERNAME` | from the CSV file name (only in `/api/summary`, not shown) |
 | `csv` | `FOUNDFM_CSV` | newest `recenttracks-*.csv` in the project folder |
 | `port` | `FOUNDFM_PORT` | `8790` |
 | `spotify_client_id` (see [Spotify scrobbling](#spotify-scrobbling)) | `FOUNDFM_SPOTIFY_CLIENT_ID` | none, Spotify off |
@@ -484,7 +489,8 @@ of artists and albums MusicBrainz has no match for, the Discogs ids of links you
 asks api.deezer.com and api.listenbrainz.org / labs.api.listenbrainz.org (names and MusicBrainz ids of your top
 artists and of the artists found through them), and api.spotify.com (track searches, your saved tracks and
 playlists, and creating / filling FoundFM's own playlists when you save). Nothing is sent when you
-only browse already-cached pages. The server refuses requests with a foreign
+only browse already-cached pages; a ▶ button opens open.spotify.com with the names in the search link, only when you
+click it. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.
 
 ## License

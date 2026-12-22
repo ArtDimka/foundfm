@@ -406,7 +406,8 @@ def _download(url):
 
 
 # Deezer answers for an artist it has no picture of with a grey silhouette instead of an error
-PLACEHOLDERS = {"786c9a9535eee5d3571cc8170e220d13", "c9d19c4bba2c1605876c762729974916"}
+PLACEHOLDERS = {"786c9a9535eee5d3571cc8170e220d13", "c9d19c4bba2c1605876c762729974916",
+                "df20544b62abb92f4ee81c87b18868a9"}
 
 
 def is_placeholder(body):
@@ -889,6 +890,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
 
 
+class Server(ThreadingHTTPServer):
+    # a page opens many connections at once; past the default queue of 5 Windows refuses them ("Failed to fetch")
+    request_queue_size = 128
+
+
 def main():
     if not dbmod.DB_PATH.exists():
         if not dbmod.DEFAULT_CSV.exists():
@@ -914,7 +920,7 @@ def main():
     if spotify.start():
         print(f"Spotify: polling every {spotify.POLL_SECONDS // 60} min while connected.", flush=True)
     threading.Thread(target=_worker, daemon=True).start()
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    srv = Server((HOST, PORT), Handler)
     print(f"FoundFM on http://{HOST}:{PORT}", flush=True)
     try:
         srv.serve_forever()

@@ -8,7 +8,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const LS = 'ffm.admin';
 const isOn = () => { try { return localStorage.getItem(LS) === '1'; } catch { return false; } };
-const apply = () => document.body.classList.toggle('admin', isOn());
+const apply = () => { document.body.classList.toggle('admin', isOn()); $('#admintoggle').setAttribute('aria-pressed', isOn()); };
 apply();
 
 /* ---------------------------------------------------------------- plumbing */
@@ -24,6 +24,7 @@ async function post(path, body, raw, ctype) {
     body: raw ?? JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  F.forget();
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
 }
@@ -370,6 +371,7 @@ async function loadSources(el, wasBusy = false) {
   if (!el.isConnected) return;
   if (wasBusy && !d.busy) {  // the refresh is stored: show the new data
     F.bumpImg(kind, +id);
+    F.forget();
     toast('Data refreshed', { ms: 3000 });
     return F.route();
   }
@@ -395,7 +397,7 @@ const pager = (base, page, total) => {
 
 async function cleanup(token, q) {
   const tab = q.get('tab') || 'noalbum';
-  const head = `<div class="page-h"><h1>Clean-up</h1><p class="muted" style="margin:6px 0 0">Fix what the Last.fm export or Spotify got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
+  const head = `<div class="page-h"><p class="muted" style="margin:0">Fix what the Last.fm export or Spotify got wrong. Every change goes to the <a href="#/history">edit history</a> and can be undone; your CSV is never touched.</p></div>${tabs(tab)}`;
   if (tab === 'dups') return head + await dupsTab(q);
   if (tab === 'mb') return head + await mbTab(q);
   if (tab === 'comp') return head + await compTab(q);
@@ -501,7 +503,7 @@ async function mbTab(q) {
 async function history() {
   const d = await F.api('/api/admin/history');
   const when = ts => new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-  return `<div class="page-h"><h1>Edit history</h1><p class="muted" style="margin:6px 0 18px">Newest first. Undo takes a change out of the library; Redo puts it back. Nothing here touches your CSV.</p></div>
+  return `<div class="page-h"><p class="muted" style="margin:0 0 18px">Newest first. Undo takes a change out of the library; Redo puts it back. Nothing here touches your CSV.</p></div>
     ${d.items.length ? d.items.map(o => `<div class="hist-row ${o.undone ? 'undone' : ''}"><span class="muted num dt">${when(o.ts)}</span><span class="lb">${esc(o.label)}${o.status && o.status !== 'applied' ? ` <i class="warnt">${esc(o.status)}</i>` : ''}</span>
       <button data-ad="${o.undone ? 'redo' : 'undo'}" data-op="${o.id}">${o.undone ? 'Redo' : 'Undo'}</button></div>`).join('') : '<div class="muted">No edits yet.</div>'}`;
 }
@@ -510,7 +512,7 @@ async function history() {
 async function spotifyPage() {
   const s = await F.api('/api/admin/spotify');
   const when = ts => ts ? new Date(ts * 1000).toLocaleString('en-GB', { timeZone: F.tz(), day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : 'never';
-  const head = `<div class="page-h"><h1>Spotify</h1><p class="muted" style="margin:6px 0 18px">Scrobbles what you play on Spotify into the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
+  const head = `<div class="page-h"><p class="muted" style="margin:0 0 18px">Scrobbles what you play on Spotify into the library, next to your Last.fm export. A play that is already in the CSV (same artist and track within 3 minutes) is not added twice. See the README for setting up your Spotify app.</p></div>`;
   let conn;
   if (!s.enabled) conn = '<p>Spotify is switched off on this instance (<code>FOUNDFM_NO_SPOTIFY</code>).</p>';
   else if (!s.configured) conn = `<p>Not set up yet: create a Spotify app with the redirect URI <code>${esc(s.redirect_uri)}</code>, put its Client ID in <code>data/config.json</code> as <code>spotify_client_id</code>, and restart FoundFM.</p>`;
@@ -549,7 +551,7 @@ const tile = (v, l) => `<div class="tile"><b class="num">${v}</b><span>${l}</spa
 
 /* ---------------------------------------------------------------- events */
 const H = {
-  toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } if (!isOn()) DEL.clear(); apply(); delBar(); F.route(); },
+  toggle() { try { localStorage.setItem(LS, isOn() ? '0' : '1'); } catch { /* ignore */ } if (!isOn()) DEL.clear(); apply(); delBar(); F.rerender(); },
   rename: b => renameDialog(b.dataset.kind, +b.dataset.id, b.dataset.name),
   merge: b => mergeDialog(b.dataset.kind, +b.dataset.id, b.dataset.name, b.dataset.artistId ? +b.dataset.artistId : null),
   setalbum: b => setAlbumDialog([+b.dataset.id], +b.dataset.artistId, b.dataset.artist, `Album for “${b.dataset.name}”.`),

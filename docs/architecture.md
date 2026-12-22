@@ -410,7 +410,24 @@ titles are matched with letters and digits only, without "feat. …" / "п.у. �
 scrobbled tracks that are not on the MusicBrainz release are listed underneath. Without a tracklist the section falls
 back to the scrobbled tracks.
 
-Layout: below 960 px (1150 px in edit mode) the header's nav takes its own row and scrolls sideways without a bar; list
+The shell (`index.html`) is a sidebar (nav, the Edit toggle with the edit-mode pages under it, last scrobble) and a top bar (page title, search); pages carry no
+title of their own, `route()` sets `#ptitle` from the active nav link. Below 1180 px the sidebar shrinks to icons, below
+640 px it is a bottom bar. `lastCard()` refreshes the last scrobble every 30 s, and the summary when a newer play is in.
+
+`api()` keeps library-wide answers (`KEEP`) for a minute; every admin POST, `reload()` and a new scrobble empty them
+(`forget`). Images seen before are written into the HTML by `art()`, so only new ones fade in. Toggling edit mode calls
+`rerender()`: the page is drawn again from these answers in one step, with its scroll position, list page and filter.
+
+The Artists and Albums pages use the full width too, with the overview's `artistCard` / `albumCard` in a smaller grid
+(`.at-grid`), and the Tracks page with its `trackRow` in CSS columns (`.tr-list`); in edit mode its whole row is
+the checkbox (`.mark`). The Scrobbles page (`dayList`) has one block per day with the day's total from `/api/heatmap`.
+Settings (`pSettings`) live in the browser's localStorage; `body.noplay` hides every play button.
+
+The overview (`pOverview`) uses the full width. `drawOverview()` runs after the page is in the DOM and whenever its width
+changes: it draws the chart (`barChart` with `fit`, real pixels) or the calendar (`calendar`, days from `calSpan`: the chosen year, else the last 52 weeks), and shows as many
+artists and albums as fit one row (`.ov-rail`; hidden ones load no image). In a card or row the name's link covers the whole box; the other controls sit above it.
+
+Layout: list
 rows hide their extra columns (and the column heads) below 980 px, clean-up rows become two-line cards, history rows
 stack the date under the label. The yearly chart fills years without scrobbles (`yearAxis`) and caps bar width.
 

@@ -1,7 +1,7 @@
 """FoundFM settings. Environment variables win, then data/config.json, then the defaults below.
 
   csv                    path to the Last.fm export (default: newest recenttracks-*.csv in the project folder)
-  username               shown in the header (default: taken from the CSV file name)
+  username               returned by /api/summary (default: taken from the CSV file name)
   timezone               IANA name the browser uses to show times, e.g. "Europe/Berlin" (default UTC)
   timezone_offset_hours  fixed UTC offset used for per-day / per-hour statistics (default 0)
   contact                e-mail or URL put in the User-Agent of MusicBrainz requests; required by MusicBrainz.

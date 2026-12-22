@@ -8,10 +8,11 @@ const $ = (s, el = document) => el.querySelector(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => Number(n || 0).toLocaleString('en-US');
-let dateFmt, dtFmt;
+let dateFmt, dtFmt, isoFmt;
 function initTz(name, offset) {
   TZ = name; TZ_OFF = offset;
   dateFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric' });
+  isoFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ });   // 2026-01-31
   dtFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 initTz('UTC', 0);
@@ -19,11 +20,26 @@ const fdate = ts => dateFmt.format(ts * 1000);
 const fdt = ts => dtFmt.format(ts * 1000).replace(',', '');
 const clean = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== null && v !== undefined && v !== ''));
 
-async function api(path, params) {
-  const qs = new URLSearchParams(clean(params)).toString();
-  const r = await fetch(path + (qs ? '?' + qs : ''));
+// Answers computed from the whole library are kept for a minute: going back to a page, or re-rendering it when edit mode
+// changes, asks nothing. Emptied by every edit and by a new scrobble (`forget`). Pages must not change these objects.
+const KEEP = /^\/api\/(summary|years|period|top|timeline|scrobbles|genres|heatmap|dist|admin\/(no-album|compilations|duplicates|mb-missing))$/;
+const KEEP_MS = 60000;
+let answers = new Map();
+const forget = () => { answers = new Map(); };
+async function fetchJson(url, path) {
+  const r = await fetch(url);
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
   return r.json();
+}
+function api(path, params, { fresh = false } = {}) {
+  const qs = new URLSearchParams(clean(params)).toString(), url = path + (qs ? '?' + qs : '');
+  if (!KEEP.test(path)) return fetchJson(url, path);
+  const old = answers.get(url), now = Date.now();
+  if (!fresh && old && now - old.t < KEEP_MS) return old.p;
+  const mine = answers, p = fetchJson(url, path);
+  mine.set(url, { p, t: now });
+  p.catch(() => mine.delete(url));
+  return p;
 }
 
 let S = null;          // /api/summary
@@ -54,27 +70,37 @@ function setPeriod(p) {
   try { localStorage.setItem('ffm.period', p); } catch { /* private mode */ }
   route();
 }
-function periodBar() {
-  const yr = /^y(\d{4})$/.test(period) ? period.slice(1) : '';
+const isYear = () => /^y\d{4}$/.test(period);
+const countedBack = () => period !== 'all' && !isYear();
+function periodSeg() {
+  const yr = isYear() ? period.slice(1) : '';
   const opts = YEARS.slice().reverse().map(y => `<option value="${y.year}" ${String(y.year) === yr ? 'selected' : ''}>${y.year}</option>`).join('');
-  const r = periodRange();
-  return `<div><div class="seg" id="pbar">${PERIODS.map(p => `<button data-p="${p[0]}" class="${period === p[0] ? 'on' : ''}">${p[1]}</button>`).join('')}
-    <select id="ysel" class="${yr ? 'on' : ''}" aria-label="Year"><option value="">Year</option>${opts}</select></div>
-    <div class="range">${esc(r.label)}${period !== 'all' && !yr ? ' · counted back from the last scrobble' : ''}</div></div>`;
+  return `<div class="seg" id="pbar">${PERIODS.map(p => `<button data-p="${p[0]}" class="${period === p[0] ? 'on' : ''}">${p[1]}</button>`).join('')}
+    <select id="ysel" class="${yr ? 'on' : ''}" aria-label="Year"><option value="">Year</option>${opts}</select></div>`;
+}
+// the dates stand beside the buttons, so a longer or shorter text moves nothing
+function periodBar(cls = '') {
+  return `<div class="per ${cls}">${periodSeg()}<span class="range"${countedBack() ? ' title="Counted back from the last scrobble"' : ''}>${esc(periodRange().label)}</span></div>`;
 }
 
 /* ---------------------------------------------------------------- art + image loader */
 const hue = id => (id * 47) % 360;
 const initials = n => (String(n).match(/[\p{L}\p{N}]+/gu) || ['?']).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 function art(kind, id, name, shape = 'sq', size) {
-  const cls = kind === 'artist' ? 'round' : shape;
-  return `<div class="art ${cls}" style="--h:${hue(id)}${size ? `;--s:${size}px` : ''}" data-img="${kind}/${id}"><span class="ini">${esc(initials(name))}</span></div>`;
+  const cls = kind === 'artist' ? 'round' : shape, key = `${kind}/${id}`, u = knownImg(key);
+  return `<div class="art ${cls}" style="--h:${hue(id)}${size ? `;--s:${size}px` : ''}"${u === undefined ? ` data-img="${key}"` : ''}><span class="ini">${esc(initials(name))}</span>${u ? `<img class="in" src="${u}" alt="" decoding="sync">` : ''}</div>`;
 }
 let imgEpoch = (() => { try { return +localStorage.getItem('ffm.imgv') || 0; } catch { return 0; } })();
 const bumpImg = () => { imgEpoch = Date.now(); urlCache.clear(); tmpCache.clear(); try { localStorage.setItem('ffm.imgv', imgEpoch); } catch { /* ignore */ } };
 const urlCache = new Map();
 const tmpCache = new Map();   // provisional answers (a track's fallback image), good for TMP_MS
 const TMP_MS = 20000;
+// an image seen before is part of the HTML (no request, no fade-in); undefined = not known yet, null = there is none
+function knownImg(key) {
+  if (urlCache.has(key)) return urlCache.get(key);
+  const t = tmpCache.get(key);
+  return t && Date.now() - t.t < TMP_MS ? t.u : undefined;
+}
 const imgQ = []; let imgActive = 0;
 const io = new IntersectionObserver(es => es.forEach(e => {
   if (e.isIntersecting) { io.unobserve(e.target); imgQ.push([e.target, 0]); pump(); }
@@ -93,9 +119,8 @@ function pump() {
     const [el, tries] = imgQ.shift();
     if (!el.isConnected) continue;
     const key = el.dataset.img;
-    if (urlCache.has(key)) { const u = urlCache.get(key); if (u) show(el, u); continue; }
-    const tmp = tmpCache.get(key);
-    if (tmp && Date.now() - tmp.t < TMP_MS) { if (tmp.u) show(el, tmp.u); continue; }
+    const known = knownImg(key);
+    if (known !== undefined) { if (known) show(el, known); continue; }
     imgActive++;
     fetch('/img/' + key + (imgEpoch ? `?v=${imgEpoch}` : '')).then(async r => {
       // a track borrowing its artist's image (or having none) is provisional: the album's cover may arrive later
@@ -124,17 +149,20 @@ function axisLabel(k, unit) {
   if (unit === 'month') { const [y, m] = k.split('-'); return `${MON[+m - 1]} '${y.slice(2)}`; }
   const [, m, d] = k.split('-'); return `${+d} ${MON[+m - 1]}`;
 }
-function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link } = {}) {
+// fit: W and h are the real pixels of the container, so labels are spaced by width and long month axes carry years only
+function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles', link, fit = false } = {}) {
   if (!items.length) return '<div class="muted" style="padding:30px 0;text-align:center">No scrobbles in this period</div>';
-  const L = 44, B = 22, T = 8, pw = W - L - 6, ph = h - B - T;
-  const max = Math.max(...items.map(i => i.c), 1), step = niceStep(max), top = Math.ceil(max / step) * step;
-  const n = items.length, bw = pw / n, gap = Math.min(bw * 0.2, 3);
+  const L = fit ? 40 : 44, R = fit ? 0 : 6, B = 22, T = 8, pw = W - L - R, ph = h - B - T;
+  const max = Math.max(...items.map(i => i.c), 1), step = Math.max(1, niceStep(max)), top = Math.ceil(max / step) * step;
+  const n = items.length, bw = pw / n, gap = fit ? bw * 0.28 : Math.min(bw * 0.2, 3);
   let g = '';
   for (let v = 0; v <= top + 1e-9; v += step) {
     const y = T + ph - (v / top) * ph;
-    g += `<line class="gl" x1="${L}" x2="${W - 6}" y1="${y}" y2="${y}"/><text class="ax" x="${L - 8}" y="${y + 4}" text-anchor="end">${fmt(v)}</text>`;
+    g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text class="ax" x="${L - 8}" y="${y + 4}" text-anchor="end">${fmt(v)}</text>`;
   }
-  const every = Math.max(1, Math.ceil(n / 9));
+  const years = fit && unit === 'month' && n > 30;
+  const every = fit ? Math.max(1, Math.ceil(64 / bw)) : Math.max(1, Math.ceil(n / 9));
+  const yearStep = Math.max(1, Math.ceil(44 / (bw * 12)));
   let bars = '', xs = '';
   items.forEach((it, i) => {
     const x = L + i * bw, bh = (it.c / top) * ph, tip = `<b>${fmt(it.c)}</b> ${noun} · ${keyLabel(it.k, unit)}`;
@@ -142,7 +170,8 @@ function barChart(items, { unit = 'month', h = 190, W = 1100, noun = 'scrobbles'
     const bwid = Math.max(Math.min(bw - gap, 56), 1);
     if (it.c > 0) bars += `<rect class="b" x="${x + (bw - bwid) / 2}" y="${T + ph - bh}" width="${bwid}" height="${Math.max(bh, 1)}" rx="1.5"/>`;
     bars += `<rect class="hit" ${link ? `data-go="${esc(link(it))}" style="cursor:pointer"` : ''} data-tip="${esc(tip)}" x="${x}" y="${T}" width="${bw}" height="${ph}"/>`;
-    if (i % every === 0) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(axisLabel(it.k, unit))}</text>`;
+    const label = years ? (it.k.endsWith('-01') && +it.k.slice(0, 4) % yearStep === 0 ? it.k.slice(0, 4) : '') : i % every === 0 ? axisLabel(it.k, unit) : '';
+    if (label) xs += `<text class="ax" x="${x + bw / 2}" y="${h - 5}" text-anchor="middle">${esc(label)}</text>`;
   });
   return `<svg viewBox="0 0 ${W} ${h}" role="img" aria-label="Bar chart">${g}${bars}${xs}</svg>`;
 }
@@ -302,97 +331,239 @@ function aboutBlock(kind, m, dg, dgOn, dgUpd, dz) {
 }
 
 /* ---------------------------------------------------------------- pages */
+const PLAY = '<svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>';
+const playLink = (cls, kind, name, artist) => `<a class="${cls}" href="https://open.spotify.com/search/${encodeURIComponent([artist, name].filter(Boolean).join(' '))}/${kind}s" target="_blank" rel="noopener noreferrer" title="Find in Spotify" aria-label="Find “${esc(name)}” in Spotify">${PLAY}</a>`;
+
+/* the overview's sized parts (chart, calendar, artist / album rails) are drawn after the page is in the DOM and
+   again whenever its width changes */
+const WEEKS = 52, ROWS = 8;
+let OV = null, ovView = 'chart';
+// the days the calendar shows (UTC midnights of the local dates): the chosen year, else the last 52 weeks; start = the
+// Monday its first column begins with
+function calSpan() {
+  const monday = t => t - (new Date(t * 1000).getUTCDay() + 6) % 7 * DAY;
+  let first, last;
+  if (isYear()) {
+    const y = +period.slice(1);
+    first = Date.UTC(y, 0, 1) / 1000; last = Date.UTC(y, 11, 31) / 1000;
+  } else {
+    last = Math.floor((S.last_ts + TZ_OFF) / DAY) * DAY; first = monday(last) - (WEEKS - 1) * 7 * DAY;
+  }
+  const start = monday(first);
+  return { start, first, last, weeks: Math.floor((last - start) / DAY / 7) + 1 };
+}
+// longest run of days with scrobbles and the best day of a calendar's days
+function calFacts(days) {
+  let streak = 0, run = 0, prev = 0, best = null;
+  for (const k of Object.keys(days).sort()) {
+    const t = Date.parse(k) / 1000;
+    run = t - prev === DAY ? run + 1 : 1; prev = t;
+    streak = Math.max(streak, run);
+    if (!best || days[k] > best.count) best = { date: k, count: days[k] };
+  }
+  return { streak, best: best || { date: null, count: 0 } };
+}
 async function pOverview(token) {
   const r = periodRange(), pr = { from: r.from, to: r.to };
   const days = r.from ? (r.to - r.from) / DAY : (S.last_ts - S.first_ts) / DAY;
   const unit = days <= 100 ? 'day' : 'month';
-  const [st, ta, tal, tt, tl, rec] = await Promise.all([
-    api('/api/period', pr), api('/api/top', { type: 'artists', limit: 6, ...pr }), api('/api/top', { type: 'albums', limit: 8, ...pr }),
-    api('/api/top', { type: 'tracks', limit: 8, ...pr }), api('/api/timeline', { unit, ...pr }), api('/api/scrobbles', { limit: 10 }),
+  const span = calSpan();
+  const [st, ta, tal, tt, tl, rec, gen, heat] = await Promise.all([
+    api('/api/period', pr), api('/api/top', { type: 'artists', limit: 16, ...pr }), api('/api/top', { type: 'albums', limit: 20, ...pr }),
+    api('/api/top', { type: 'tracks', limit: ROWS, ...pr }), api('/api/timeline', { unit, ...pr }), api('/api/scrobbles', { limit: ROWS }),
+    api('/api/genres', { limit: ROWS, ...pr }), api('/api/heatmap', isYear() ? { year: period.slice(1) } : { from: span.first - TZ_OFF }),
   ]);
   if (token !== tokenNow) return null;
-  const avg = st.active_days ? (st.scrobbles / st.active_days).toFixed(1) : '0';
+  OV = { tl: tl.items, unit, heat: heat.days, span };
+  const [time, timeTip] = dur(st.listened);
+  const kv = (l, v, title) => `<div class="ov-kv"${title ? ` title="${esc(title)}"` : ''}><span>${l}</span><b>${v}</b></div>`;
+  const none = `<div class="muted">${st.scrobbles ? 'No albums tagged in this period' : 'No scrobbles in this period'}</div>`;
+  const head = (title, more) => `<div class="ov-h"><h2>${title}</h2>${more ? `<a href="${more[0]}">${more[1]}</a>` : ''}</div>`;
+  const yr = isYear() ? period.slice(1) : '';
+  const cal = yr ? calFacts(heat.days) : { streak: S.longest_streak, best: S.best_day };
+  const best = cal.best.date ? ` · ${keyLabel(cal.best.date, 'day')}` : '', when = yr ? `in ${yr}` : 'ever';
   return `
-    <div class="hero"><div><h1>${esc(S.user)}</h1>
-      <p><span class="num">${fmt(S.total)}</span> scrobbles · ${fdate(S.first_ts).slice(-4)}–${fdate(S.last_ts).slice(-4)} · ${fmt(S.artists)} artists</p></div>
-      ${periodBar()}</div>
-    <div class="tiles">${tile(fmt(st.scrobbles), 'Scrobbles')}${tile(fmt(st.artists), 'Artists')}${tile(fmt(st.albums), 'Albums')}
-      ${tile(fmt(st.tracks), 'Tracks')}${tile(fmt(st.active_days), 'Active days')}${tile(avg, 'Scrobbles / active day')}${timeTile(st.listened)}</div>
-    ${sec(`Scrobbles per ${unit}`, `<div class="chart">${barChart(tl.items, { unit })}</div>`)}
-    ${sec('Top artists', cards(ta.items, 'artists'), ['#/artists', 'View all'])}
-    <div class="cols">
-      ${sec('Top tracks', rows(tt.items, 'tracks', tt.max), ['#/tracks', 'View all'])}
-      ${sec('Top albums', rows(tal.items, 'albums', tal.max), ['#/albums', 'View all'])}
-    </div>
-    ${sec('Latest scrobbles', histList(rec.items), ['#/scrobbles', 'Full history'])}`;
+    <section class="ov-stat">
+      <div class="ov-sum">
+        <div class="ov-lb">Scrobbles</div>
+        <div class="ov-big">${fmt(st.scrobbles)}</div>
+        <div class="ov-rng"${countedBack() ? ' title="Counted back from the last scrobble"' : ''}>${esc(r.label)}</div>
+        <div class="ov-kvs">${kv('Artists', fmt(st.artists))}${kv('Albums', fmt(st.albums))}${kv('Tracks', fmt(st.tracks))}${kv('Active days', fmt(st.active_days))}
+          ${kv('Per active day', st.active_days ? (st.scrobbles / st.active_days).toFixed(1) : '0')}${kv('Time listened', time, timeTip)}</div>
+      </div>
+      <div class="ov-vw">
+        <div class="ov-vh">
+          <div class="seg" id="ovtabs"><button data-v="chart">Per ${unit}</button><button data-v="cal">Calendar</button></div>
+          ${periodSeg()}
+        </div>
+        <div class="ov-pane" id="ovchart"></div>
+        <div class="ov-pane" id="ovcal"><div class="ov-cal"></div>
+          <div class="ov-calf"><span>${yr || `Last ${WEEKS} weeks`}</span><span><b>${fmt(cal.streak)} day${cal.streak === 1 ? '' : 's'}</b> longest streak ${when}</span><span><b>${fmt(cal.best.count)}</b> best day ${when}${best}</span></div></div>
+      </div>
+    </section>
+    <section class="ov-sec">${head('Top artists', ['#/artists', 'View all'])}
+      ${ta.items.length ? `<div class="ov-rail" data-min="250" data-least="2">${ta.items.map(a => artistCard(a, 220)).join('')}</div>` : none}</section>
+    <section class="ov-sec">${head('Top albums', ['#/albums', 'View all'])}
+      ${tal.items.length ? `<div class="ov-rail" data-min="190" data-least="2">${tal.items.map(a => albumCard(a, 190)).join('')}</div>` : none}</section>
+    <section class="ov-sec ov-trip">
+      <div>${head('Latest scrobbles', ['#/scrobbles', 'Full history'])}<div class="ov-list">${rec.items.map(it => latestRow(it)).join('') || '<div class="muted">No scrobbles yet</div>'}</div></div>
+      <div>${head('Top tracks', ['#/tracks', 'View all'])}<div class="ov-list">${tt.items.map(t => trackRow(t, tt.max)).join('') || none}</div></div>
+      <div>${head('Top genres', ['#/stats', 'View all'])}<div class="ov-list">${gen.items.map((g, i) => `<div class="lr gr"><span class="t">${esc(g.name)}</span>${ovBar(g.c, gen.items[0].c)}<span class="cn">${fmt(g.c)}</span></div>`).join('')
+        || `<div class="muted">${st.scrobbles ? 'Genres appear as MusicBrainz lookups complete.' : 'No scrobbles in this period'}</div>`}</div></div>
+    </section>`;
 }
+const artistCard = (a, size) => `<div class="ov-at"><div class="cv">${art('artist', a.id, a.name, 'sq', size)}${playLink('pbtn', 'artist', a.name)}</div>
+        <b>${link('artist', a.id, a.name)}</b><i>${fmt(a.c)} scrobbles</i></div>`;
+const albumCard = (a, size) => `<div class="ov-al"><div class="cv">${art('album', a.id, a.name, 'sq', size)}${playLink('pbtn', 'album', a.name, a.artist || a.by)}</div>
+        <b>${link('album', a.id, a.name)}</b>${a.artist ? `<i class="by">${link('artist', a.artist_id, a.artist)}</i>` : ''}<i>${fmt(a.c)} scrobbles</i></div>`;
+const ovBar = (c, max) => `<span class="bar"><u style="width:${Math.max(2, c / (max || 1) * 100)}%"></u></span>`;
+const ovCover = (id, name, artist) => `<div class="cv">${art('track', id, name, 'sq', 56)}${playLink('pb', 'track', name, artist)}</div>`;
+const ovTitle = (id, name, artistId, artist) => `<div class="tx"><b class="t">${link('track', id, name)}</b>${artist ? `<i class="s">${link('artist', artistId, artist)}</i>` : ''}</div>`;
+function latestRow(it, date = true) {
+  const [d, m, , time] = fdt(it.ts).split(' ');
+  const old = date && fdate(it.ts) !== fdate(Date.now() / 1000);
+  const from = it.source ? ` · from ${it.source === 'spotify:import' ? 'Spotify history import' : 'Spotify'}` : '';
+  const tool = window.FFM_ADMIN ? FFM_ADMIN.rowTool(it) : '';
+  return `<div class="lr sc${tool ? ' ed' : ''}">${ovCover(it.track_id, it.track, it.artist)}${ovTitle(it.track_id, it.track, it.artist_id, it.artist)}
+    <span class="m">${it.album_id ? link('album', it.album_id, it.album) : ''}</span>
+    <time title="${esc(fdt(it.ts) + from)}"><span>${it.source ? '<i class="src" aria-label="from Spotify">●</i> ' : ''}${time}</span>${old ? `<small>${d} ${m}</small>` : ''}</time>${tool}</div>`;
+}
+// edit mode (pick = FFM_ADMIN's checkbox): a click anywhere marks the track, the cover opens it, the artist stays a link
+function trackRow(t, max, pick = '') {
+  const cover = pick ? `<a class="cv" href="#/track/${t.id}" title="Open the track">${art('track', t.id, t.name, 'sq', 56)}</a>` : ovCover(t.id, t.name, t.artist || t.by);
+  return `<div class="lr tr${pick ? ' pick' : ''}">${pick ? `<label class="mark">${pick}</label>` : ''}${cover}${ovTitle(t.id, t.name, t.artist_id, t.artist)}${ovBar(t.c, max)}<span class="cn">${fmt(t.c)}</span></div>`;
+}
+// the history, one block per day; totals = scrobbles of the whole day (a page may show only a part of it)
+function dayList(items, totals) {
+  const days = new Map();
+  items.forEach(it => { const k = isoFmt.format(it.ts * 1000); if (!days.has(k)) days.set(k, []); days.get(k).push(it); });
+  return `<div class="days">${[...days].map(([k, its]) => {
+    const n = totals?.[k], wd = new Date(k).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+    return `<section class="day"><div class="day-h"><b>${keyLabel(k, 'day')}</b><span>${wd}${n ? ` · ${fmt(n)} scrobble${n === 1 ? '' : 's'}` : ''}</span></div>
+      <div>${its.map(it => latestRow(it, false)).join('')}</div></section>`;
+  }).join('')}</div>`;
+}
+function calendar(W, H) {
+  const GAP = 4, LBL = 38, TOP = 22, { start, first, last, weeks } = OV.span, days = OV.heat;
+  const vals = Object.values(days).sort((a, b) => a - b), q = p => vals[Math.floor(vals.length * p)] || 1, lim = [q(.25), q(.5), q(.8)];
+  // where the height is the limit, days may be up to a quarter wider than tall, so the year still fills the width
+  const cw = (W - LBL - weeks * GAP) / weeks, cell = Math.max(9, Math.floor(Math.min(cw, (H - TOP - 7 * GAP) / 7))), wide = Math.max(cell, Math.floor(Math.min(cw, cell * 1.25)));
+  let out = ['Mon', '', 'Wed', '', 'Fri'].map((d, i) => (d ? `<span class="wd" style="grid-area:${i + 2}/1">${d}</span>` : '')).join('');
+  for (let w = 0; w < weeks; w++) {
+    // a month is named above the column with its first day (or above the first column, if the calendar starts early in it)
+    const week = [0, 1, 2, 3, 4, 5, 6].map(d => new Date((start + (w * 7 + d) * DAY) * 1000));
+    const one = week.find(d => d.getUTCDate() === 1 && d >= first * 1000 && d <= last * 1000) || (w === 0 && week[0].getUTCDate() < 8 ? week[0] : null);
+    if (one) out += `<span class="mo" style="grid-area:1/${w + 2}">${MON[one.getUTCMonth()]}</span>`;
+    for (let d = 0; d < 7; d++) {
+      const t = start + (w * 7 + d) * DAY;
+      if (t < first || t > last) continue;
+      const k = new Date(t * 1000).toISOString().slice(0, 10), n = days[k] || 0;
+      const lv = !n ? 0 : n <= lim[0] ? 1 : n <= lim[1] ? 2 : n <= lim[2] ? 3 : 4;
+      out += `<i class="l${lv}" style="grid-area:${d + 2}/${w + 2}" data-tip="${esc(`<b>${fmt(n)}</b> scrobbles · ${keyLabel(k, 'day')}`)}"></i>`;
+    }
+  }
+  return `<div class="ov-calg" style="grid-template:${TOP}px repeat(7,${cell}px)/${LBL}px repeat(${weeks},${wide}px);gap:${GAP}px">${out}</div>`;
+}
+function drawOverview() {
+  const chart = $('#ovchart'), cal = $('#ovcal');
+  if (!chart || !OV) return;
+  document.querySelectorAll('.ov-rail').forEach(el => {
+    const gap = parseFloat(getComputedStyle(el).columnGap);
+    const n = Math.max(+el.dataset.least, Math.floor((el.clientWidth + gap) / (+el.dataset.min + gap)));
+    el.style.setProperty('--n', n);
+    [...el.children].forEach((c, i) => { c.hidden = i >= n; });
+  });
+  document.querySelectorAll('#ovtabs button').forEach(b => b.classList.toggle('on', b.dataset.v === ovView));
+  chart.hidden = ovView !== 'chart'; cal.hidden = ovView !== 'cal';
+  if (!chart.hidden) chart.innerHTML = barChart(OV.tl, { unit: OV.unit, W: chart.clientWidth, h: chart.clientHeight, fit: true });
+  else { const box = $('.ov-cal'); box.innerHTML = calendar(box.clientWidth, box.clientHeight); }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('#ovtabs button');
+  if (b) { ovView = b.dataset.v; drawOverview(); }
+});
+let ovWidth = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w !== ovWidth) { ovWidth = w; drawOverview(); }
+}).observe($('#app'));
 
+const PAGE = 48;   // whole rows of cards at 12, 8, 6, 4 and 3 columns
 const listState = { q: '', page: 0, artist: null };
-async function pList(type, token, query) {
-  listState.q = ''; listState.page = 0;
+// the first page of a list is part of the page's HTML, so opening or re-rendering a list never shows an empty one
+function listBox(view) {
+  return `<div id="list">${view.list}</div><div id="pager" class="pager">${view.pager}</div>`;
+}
+function pagerHtml(total, noun, prev, next) {
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  return `<button data-pg="-1" ${listState.page === 0 ? 'disabled' : ''}>${prev}</button><span class="num">${fmt(total)} ${noun} · page ${listState.page + 1} / ${fmt(pages)}</span><button data-pg="1" ${listState.page + 1 >= pages ? 'disabled' : ''}>${next}</button>`;
+}
+// load: () => {list, pager} for the current listState
+function bindList(token, load) {
+  let n = 0;
+  const refresh = async () => {
+    const mine = ++n, view = await load();
+    if (token !== tokenNow || mine !== n) return;
+    $('#list').innerHTML = view.list; $('#pager').innerHTML = view.pager;
+    hookImages($('#list'));
+  };
+  setTimeout(() => {
+    if (token !== tokenNow) return;
+    $('#lq')?.addEventListener('input', debounce(() => { listState.q = $('#lq').value.trim(); listState.page = 0; refresh(); }, 250));
+    $('#pager').addEventListener('click', async e => {
+      const b = e.target.closest('[data-pg]');
+      if (!b) return;
+      listState.page += +b.dataset.pg;
+      await refresh();
+      scrollTo({ top: 0 });
+    });
+  }, 0);
+}
+async function pList(type, token, query, keep) {
+  if (!keep) { listState.q = ''; listState.page = 0; }
   const label = { artists: 'Artists', albums: 'Albums', tracks: 'Tracks' }[type];
   // #/albums?artist_id=N, #/tracks?artist_id=N: everything of one artist, all time, most played first
   const aid = type !== 'artists' && +query?.get('artist_id') || null;
   listState.artist = aid;
-  let chip = '';
-  if (aid) {
-    const a = await api(`/api/artist/${aid}`);
-    if (token !== tokenNow) return null;
-    chip = `<p class="muted">All ${label.toLowerCase()} of <b style="color:var(--text)">${link('artist', aid, a.name)}</b>, all time · <a href="#/${type}">show all artists</a></p>`;
-  }
-  const html = `<div class="page-h"><h1>${label}</h1>${chip}</div>
-    <div class="bar-tools">${aid ? '' : periodBar()}<input type="search" id="lq" placeholder="Filter ${label.toLowerCase()}" aria-label="Filter"></div>
-    <div id="list"><div class="loading">Loading…</div></div><div id="pager" class="pager"></div>`;
-  setTimeout(() => {
-    const el = $('#lq');
-    if (el) el.addEventListener('input', debounce(() => { listState.q = el.value.trim(); listState.page = 0; refreshList(type, token); }, 250));
-    refreshList(type, token);
-  }, 0);
-  return html;
-}
-const PAGE = 50;
-async function refreshList(type, token) {
-  if (token !== tokenNow) return;
-  const r = listState.artist ? {} : periodRange();
-  const d = await api('/api/top', { type, limit: PAGE, offset: listState.page * PAGE, q: listState.q, from: r.from, to: r.to, artist_id: listState.artist });
-  if (token !== tokenNow) return;
-  if (listState.artist) d.items.forEach(it => { it.artist = null; });
-  $('#list').innerHTML = d.items.length ? rows(d.items, type, d.max) : '<div class="muted" style="padding:24px 10px">Nothing found</div>';
-  const pages = Math.max(1, Math.ceil(d.total / PAGE));
-  $('#pager').innerHTML = `<button id="pp" ${listState.page === 0 ? 'disabled' : ''}>← Prev</button><span class="num">${fmt(d.total)} ${type} · page ${listState.page + 1} / ${fmt(pages)}</span><button id="pn" ${listState.page + 1 >= pages ? 'disabled' : ''}>Next →</button>`;
-  $('#pp').onclick = () => { listState.page--; refreshList(type, token); scrollTo({ top: 0 }); };
-  $('#pn').onclick = () => { listState.page++; refreshList(type, token); scrollTo({ top: 0 }); };
-  hookImages($('#list'));
+  const load = async () => {
+    const r = aid ? {} : periodRange();
+    const d = await api('/api/top', { type, limit: PAGE, offset: listState.page * PAGE, from: r.from, to: r.to, artist_id: aid });
+    // one artist's list does not repeat the name in every row; `by` keeps it for the play button
+    const items = aid ? d.items.map(it => ({ ...it, artist: null, by: it.artist })) : d.items;
+    const html = type === 'tracks' ? `<div class="tr-list">${items.map(t => trackRow(t, d.max, window.FFM_ADMIN?.pick(t))).join('')}</div>`
+      : `<div class="ov-rail at-grid">${items.map(a => (type === 'artists' ? artistCard : albumCard)(a, 160)).join('')}</div>`;
+    return { list: items.length ? html : '<div class="muted" style="padding:24px 0">No scrobbles in this period</div>', pager: pagerHtml(d.total, type, '← Prev', 'Next →') };
+  };
+  const [view, a] = await Promise.all([load(), aid ? api(`/api/artist/${aid}`) : null]);
+  if (token !== tokenNow) return null;
+  const chip = a ? `<p class="muted">All ${label.toLowerCase()} of <b style="color:var(--text)">${link('artist', aid, a.name)}</b>, all time · <a href="#/${type}">show all artists</a></p>` : '';
+  bindList(token, load);
+  return `<div class="page-h">${chip}</div>
+    ${aid ? '' : `<div class="bar-tools">${periodBar()}</div>`}
+    ${listBox(view)}`;
 }
 
-async function pScrobbles(token, query) {
+async function pScrobbles(token, query, keep) {
+  if (!keep) { listState.q = query.get('q') || ''; listState.page = 0; }
   const ent = ['artist_id', 'album_id', 'track_id'].find(k => query.get(k));
-  let chip = '';
-  if (ent) {
-    const kind = ent.replace('_id', ''), e = await api(`/api/${kind}/${query.get(ent)}`);
-    chip = `<p class="muted">Scrobbles of ${kind} <b style="color:var(--text)">${esc(e.name)}</b> · <a href="#/scrobbles">clear filter</a></p>`;
-  }
-  listState.q = query.get('q') || ''; listState.page = 0;
-  const html = `<div class="page-h"><h1>Scrobbles</h1>${chip}</div>
-    <div class="bar-tools"><input type="search" id="lq" placeholder="Search track, artist or album" value="${esc(listState.q)}" aria-label="Search"></div>
-    <div id="list"><div class="loading">Loading…</div></div><div id="pager" class="pager"></div>`;
-  setTimeout(() => {
-    const el = $('#lq');
-    if (el) el.addEventListener('input', debounce(() => { listState.q = el.value.trim(); listState.page = 0; refreshScrobbles(token, ent && { [ent]: query.get(ent) }); }, 250));
-    refreshScrobbles(token, ent && { [ent]: query.get(ent) });
-  }, 0);
-  return html;
-}
-async function refreshScrobbles(token, extra) {
-  if (token !== tokenNow) return;
-  const d = await api('/api/scrobbles', { limit: PAGE, offset: listState.page * PAGE, q: listState.q, ...(extra || {}) });
-  if (token !== tokenNow) return;
-  $('#list').innerHTML = histList(d.items);
-  const pages = Math.max(1, Math.ceil(d.total / PAGE));
-  $('#pager').innerHTML = `<button id="pp" ${listState.page === 0 ? 'disabled' : ''}>← Newer</button><span class="num">${fmt(d.total)} scrobbles · page ${listState.page + 1} / ${fmt(pages)}</span><button id="pn" ${listState.page + 1 >= pages ? 'disabled' : ''}>Older →</button>`;
-  $('#pp').onclick = () => { listState.page--; refreshScrobbles(token, extra); scrollTo({ top: 0 }); };
-  $('#pn').onclick = () => { listState.page++; refreshScrobbles(token, extra); scrollTo({ top: 0 }); };
-  hookImages($('#list'));
+  const kind = ent?.replace('_id', '');
+  const load = async () => {
+    const own = ent && { [ent]: query.get(ent) };
+    const d = await api('/api/scrobbles', { limit: PAGE, offset: listState.page * PAGE, q: listState.q, ...own });
+    let totals = null;
+    if (d.items.length && !listState.q) {   // the day totals know nothing of a text search
+      const day = ts => Math.floor((ts + TZ_OFF) / DAY) * DAY - TZ_OFF;
+      totals = (await api('/api/heatmap', { from: day(d.items.at(-1).ts), to: day(d.items[0].ts) + DAY - 1, ...own })).days;
+    }
+    return { list: d.items.length ? dayList(d.items, totals) : '<div class="muted" style="padding:24px 0">Nothing found</div>', pager: pagerHtml(d.total, 'scrobbles', '← Newer', 'Older →') };
+  };
+  const [view, e] = await Promise.all([load(), ent ? api(`/api/${kind}/${query.get(ent)}`) : null]);
+  if (token !== tokenNow) return null;
+  const chip = e ? `<p class="muted">Scrobbles of ${kind} <b style="color:var(--text)">${esc(e.name)}</b> · <a href="#/scrobbles">clear filter</a></p>` : '';
+  bindList(token, load);
+  return `<div class="page-h">${chip}</div>
+    <div class="bar-tools"><input type="search" id="lq" placeholder="Search in scrobbles" value="${esc(listState.q)}" aria-label="Search in scrobbles"></div>
+    ${listBox(view)}`;
 }
 
 let heatYear = null;
@@ -412,12 +583,12 @@ async function pStats(token) {
   const wdl = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const hrs = [...Array(24).keys()].map(h => String(h).padStart(2, '0'));
   return `
-    <div class="hero"><div><h1>Stats</h1><p>Listening patterns · times in ${TZ}</p></div></div>
+    <p class="lead">Listening patterns · times in ${TZ}</p>
     <div class="tiles">${tile(fmt(S.total), 'Scrobbles all time')}${timeTile(S.listened)}${tile(fmt(S.active_days), 'Days with scrobbles')}
       ${tile(S.longest_streak + ' days', 'Longest daily streak')}${tile(fmt(S.best_day.count), `Best day · ${fdate(Date.parse(S.best_day.date) / 1000 + 12 * 3600)}`)}</div>
     ${sec('Scrobbles per year', `<div class="chart">${barChart(yearAxis(yrs.items), { unit: 'year', link: it => '#/stats?year=' + it.k })}</div>`)}
     ${sec(`Calendar ${heatYear}`, `<div class="seg" style="margin-bottom:14px" id="hy">${YEARS.map(y => `<button data-y="${y.year}" class="${y.year === heatYear ? 'on' : ''}">${y.year}</button>`).join('')}</div><div class="chart">${heatmap(heatYear, heat.days)}</div>`)}
-    <div class="sec"><div class="sec-h"><h2>Rhythm</h2>${periodBar()}</div>
+    <div class="sec"><div class="sec-h"><h2>Rhythm</h2>${periodBar('rev')}</div>
       <div class="cols"><div><div class="chart-h"><span>By hour of day</span></div><div class="chart">${smallBars(dist.hours, hrs)}</div></div>
       <div><div class="chart-h"><span>By weekday</span></div><div class="chart">${smallBars(dist.weekdays, wdl)}</div></div></div></div>
     <div class="sec"><div class="sec-h"><h2>Top genres</h2><span class="muted" style="font-size:13px">${gen.items.length ? `from MusicBrainz tags of ${Math.round(gen.coverage * 100)}% of scrobbles` : ''}</span></div>
@@ -522,11 +693,26 @@ gs.addEventListener('keydown', e => {
 gr.addEventListener('click', hideResults);
 document.addEventListener('keydown', e => { if (e.key === '/' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); gs.focus(); } });
 
+/* ---------------------------------------------------------------- settings (kept in this browser) */
+const playOn = () => { try { return localStorage.getItem('ffm.play') !== '0'; } catch { return true; } };
+const applyPlay = () => document.body.classList.toggle('noplay', !playOn());
+applyPlay();
+const pSettings = () => `<label class="set"><input type="checkbox" id="setplay" ${playOn() ? 'checked' : ''}><span><b>Display Play Buttons</b>
+  <i>On artists, albums, tracks and the last scrobble. A play button finds the music in Spotify, in a new tab.</i></span></label>`;
+document.addEventListener('change', e => {
+  if (e.target.id !== 'setplay') return;
+  try { localStorage.setItem('ffm.play', e.target.checked ? '1' : '0'); } catch { /* private mode */ }
+  applyPlay();
+});
+
 /* ---------------------------------------------------------------- router */
 const app = $('#app');
-let tokenNow = 0;
+let tokenNow = 0, keepState = false;
+// render the current page again where it is: same scroll position, list page and filter
+function rerender() { keepScroll = keepState = true; return route(); }
 async function route() {
-  const token = ++tokenNow;
+  const token = ++tokenNow, keep = keepState;
+  keepState = false;
   const [path, qs] = (location.hash.slice(1) || '/').split('?');
   const query = new URLSearchParams(qs || '');
   const seg = path.split('/').filter(Boolean);
@@ -534,19 +720,23 @@ async function route() {
   document.title = 'FoundFM';
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.nav === (['artist', 'album', 'track'].includes(page) ? SING_INV[page] : page)));
   const navOn = $('#nav a.on'), nav = $('#nav');
+  $('#ptitle').textContent = navOn?.dataset.nav === 'history' ? 'Edit history' : navOn?.textContent || 'FoundFM';
   if (navOn && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = navOn.offsetLeft - (nav.clientWidth - navOn.offsetWidth) / 2;
   tip.hidden = true;
   try {
     let html;
     if (page === 'overview') html = await pOverview(token);
-    else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token, query);
-    else if (page === 'scrobbles') html = await pScrobbles(token, query);
+    else if (['artists', 'albums', 'tracks'].includes(page)) html = await pList(page, token, query, keep);
+    else if (page === 'scrobbles') html = await pScrobbles(token, query, keep);
     else if (page === 'stats') { if (query.get('year')) { heatYear = +query.get('year'); history.replaceState(null, '', '#/stats'); } html = await pStats(token); }
     else if (['artist', 'album', 'track'].includes(page)) html = await pEntity(page, +seg[1], token);
+    else if (page === 'settings') html = pSettings();
     else if (window.FFM_PAGES && FFM_PAGES[page]) html = await FFM_PAGES[page](token, query);
     else html = '<div class="err">Page not found</div>';
     if (html === null || token !== tokenNow) return;
     app.innerHTML = html;
+    app.classList.toggle('wide', ['overview', 'scrobbles', 'artists', 'albums', 'tracks'].includes(page));
+    if (page === 'overview') drawOverview();
     hookImages(app);
     window.FFM_ADMIN?.afterRender?.(page, query);
     if (page === 'stats') bindStats();
@@ -562,11 +752,31 @@ function bindStats() {
   document.querySelectorAll('[data-year]').forEach(a => a.onclick = () => { period = 'y' + a.dataset.year; try { localStorage.setItem('ffm.period', period); } catch { /* ignore */ } });
 }
 async function reload(goto) {
+  forget();
   [S, { items: YEARS }] = await Promise.all([api('/api/summary'), api('/api/years')]);
-  if (goto && location.hash !== goto) location.hash = goto; else await route();
+  lastCard();
+  if (goto && location.hash !== goto) location.hash = goto; else await rerender();
 }
-window.FFM = { api, esc, fmt, link, sec, route: () => route(), reload, bumpImg, tz: () => TZ };
+window.FFM = { api, esc, fmt, link, sec, route: () => route(), rerender, forget, reload, bumpImg, tz: () => TZ };
 addEventListener('hashchange', route);
+
+/* the sidebar's last scrobble; a newer one also moves the periods, which are counted back from it */
+async function lastCard() {
+  const el = $('#last');
+  let it;
+  try { it = (await api('/api/scrobbles', { limit: 1 }, { fresh: true })).items[0]; } catch { return; }
+  el.hidden = !it;
+  if (!it) return;
+  if (it.ts > S.last_ts) forget();
+  if (it.ts > S.last_ts) try { S = await api('/api/summary'); } catch { /* the next tick asks again */ }
+  const key = `${it.track_id}/${it.ts}/${it.track}/${it.artist}/${imgEpoch}`;
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.innerHTML = `<a class="cv" href="#/track/${it.track_id}" title="${esc(`${it.track} · ${it.artist}`)}">${art('track', it.track_id, it.track, 'sq', 52)}</a>
+    <div class="tx"><small>Last scrobble</small><b>${link('track', it.track_id, it.track)}</b><i>${link('artist', it.artist_id, it.artist)}</i></div>
+    ${playLink('go', 'track', it.track, it.artist)}`;
+  hookImages(el);
+}
 
 (async function boot() {
   try {
@@ -578,7 +788,7 @@ addEventListener('hashchange', route);
       try { const d = await api('/api/mb'); if (!d.enabled) m = ' · MusicBrainz lookups are off (set a contact in data/config.json)'; else m = ` · MusicBrainz: ${fmt(d.done)} / ${fmt(d.total)} artists, albums and tracks looked up (max 1 request/s)${d.running && d.eta_hours ? `, ~${d.eta_hours} h left` : ''}`; } catch { /* ignore */ }
       $('#foot').textContent = `Library built from ${S.source} · ${fmt(S.total)} scrobbles · times shown in ${S.tz} · artwork from Deezer, cached on this machine${m}`;
     };
-    foot(); setInterval(foot, 30000);
+    foot(); lastCard(); setInterval(() => { foot(); lastCard(); }, 30000);
     route();
   } catch (e) {
     app.innerHTML = `<div class="err">Can't reach the FoundFM API: ${esc(e.message)}</div>`;

@@ -1,4 +1,4 @@
-/* FoundFM playlists (edit mode): pick a builder, adjust its rules, build a preview, save it to Spotify.
+/* FoundFM playlists: pick a builder, adjust its rules, build a preview, save it to Spotify.
    Talks to /api/admin/playlists*. Needs admin.js (post, toast, busy, modal). */
 (() => {
 'use strict';
@@ -116,7 +116,7 @@ async function page(token, q) {
     </div>
     ${cur && b.saved_at ? `<p class="muted" style="font-size:13px;margin:8px 0 0">Last saved to Spotify ${when(b.saved_at)}. Saving again replaces the tracks of the same playlist.</p>` : ''}
   </form>`;
-  const head = `<div class="page-h"><h1>Playlists</h1><p class="muted" style="margin:6px 0 18px">Build a playlist from rules, check the preview, then save it to Spotify. FoundFM creates one playlist per builder and only ever changes those; your other playlists and Liked Songs are never touched.${OV.discovery ? '' : ' Discovery sources are switched off on this instance (<code>FOUNDFM_NO_DISCOVERY</code>).'}</p></div>`;
+  const head = `<div class="page-h"><p class="muted" style="margin:0 0 18px">Build a playlist from rules, check the preview, then save it to Spotify. FoundFM creates one playlist per builder and only ever changes those; your other playlists and Liked Songs are never touched.${OV.discovery ? '' : ' Discovery sources are switched off on this instance (<code>FOUNDFM_NO_DISCOVERY</code>).'}</p></div>`;
   const prev = cur ? `<h2 style="margin:28px 0 10px">Preview</h2><div id="pl-prev">${job ? `<div class="pl-job"><i></i>${esc(job.step || 'Building')}…</div>` : previewHtml(p, sp)}</div>` : '';
   if (job) watch(cur && cur.name);
   return head + spotifyNote(sp) + `<div class="seg tabs" style="margin:4px 0 20px">${tabs}</div>` + form + prev;
