@@ -15,6 +15,9 @@ API needs a Pro subscription. FoundFM does three things on your own machine:
   image, delete whole tracks in bulk, replace a wrongly filed track, album or artist with the one a MusicBrainz link
   points at. Every change is undoable and applies to Last.fm and Spotify scrobbles alike; your original CSV is never
   modified.
+- **Builds playlists.** "New artists" and "Discovery" (artists you have never played, found through the ones you play
+  most), "Nostalgia" (songs you loved and stopped playing), or your own rules; preview them in FoundFM and save them
+  to Spotify. See [Playlists](#playlists).
 
 - Zero dependencies: Python standard library, SQLite, plain JavaScript. No build step, no Docker.
 - Everything stays on your machine. The server listens on `127.0.0.1` only.
@@ -108,6 +111,7 @@ The extra pages:
 - **History**: every edit with **Undo** / **Redo**.
 - **Spotify**: connect Spotify, see when it last checked, and import streaming history files, see
   [Spotify scrobbling](#spotify-scrobbling).
+- **Playlists**: build playlists from rules and save them to Spotify, see [Playlists](#playlists).
 
 **Replace from MusicBrainz…** fixes an entry that is simply the wrong artist or title: paste the link of the right
 MusicBrainz page and FoundFM replaces the entry with what MusicBrainz says, keeping every scrobble.
@@ -202,6 +206,50 @@ Limits: polling only works while FoundFM is running. 50 plays is about 2 to 3 ho
 is off longer than that, the plays in between are only recovered by a later history import. Keep the server
 running, see [Running in the background](#running-in-the-background). `FOUNDFM_NO_SPOTIFY=1`
 switches all Spotify requests off (test instances).
+
+## Playlists
+
+Press **✎ Edit** and open **Playlists**. Pick a builder, adjust its rules if you like, press **Build preview**, check
+the list, then **Save to Spotify**. Three builders come ready-made; change their rules freely (**Reset to template**
+brings the shipped ones back), or press **+ New** for your own.
+
+| Builder | Rules |
+| --- | --- |
+| **New artists** | 36 tracks, one per artist, by artists with **no scrobbles at all** that are similar to the ones you play most. At most 3 artists through the same seed artist and 6 per genre. Artists saved in the last 8 weeks are left out. |
+| **Discovery** | The same, but small artists (200 to 50,000 Deezer fans), two similarity steps away, and none from the last **New artists** preview. |
+| **Nostalgia** | 38 tracks you played at least 10 times but not in the last 3 years, at most 2 per artist, shuffled. |
+
+Rules you can set: a period (the last N days, or from / to), minimum and maximum plays in it, "not played for N
+days", genres to keep or leave out (MusicBrainz genres; discovery also uses ListenBrainz and Deezer genres), artists
+to keep or leave out, size, per-artist and per-genre limits and the order. *Artists I never played* builders also
+have: the number of seed artists, artists per seed, a Deezer fan range, one or two similarity steps, "no repeat for N
+weeks" and other builders whose artists to leave out.
+
+How the discovery works: the seed artists are your top 10 plus a random draw from your top 150, weighted by your
+plays (all time 40 %, last 12 months 35 %, last 90 days 25 %), so every build is a different mix. Similar artists
+come from [ListenBrainz](https://listenbrainz.org) (by MusicBrainz id) and Deezer, the tracks from the artist's Deezer
+top tracks. "Never played" is strict: any scrobble of the artist, alone or credited ("A feat. B"), any spelling, and
+(with Spotify connected) any artist in your saved tracks or your own playlists counts as known. Requests are slow on
+purpose (Deezer every 0.5 s, ListenBrainz every second) and cached for 30 days, so the first build takes a few
+minutes and later ones are quicker.
+
+Saving finds each track on Spotify (Spotify search; karaoke, cover and tribute versions are rejected, the original
+wins over live, remix and compilation versions). Tracks Spotify does not have are listed under the preview and left
+out. The first save creates a private playlist with the builder's title; later saves **replace its tracks**. FoundFM
+only ever changes playlists it created itself, never deletes one, and never touches your Liked Songs or other
+playlists. If you delete the playlist in Spotify, the next save creates a new one.
+
+Saving needs the playlist permissions: if you connected Spotify before this feature, the page asks you to
+**Reconnect Spotify** once (scrobbling keeps working meanwhile). From the command line, for example from a weekly
+scheduled task:
+
+```bash
+python app/playlists.py list
+python app/playlists.py build new-artists --save
+```
+
+`FOUNDFM_NO_DISCOVERY=1` switches the ListenBrainz and Deezer requests of the discovery builders off (test
+instances).
 
 ## MusicBrainz details
 
@@ -380,6 +428,7 @@ Ids stay stable and your edits are replayed; check **History** for edits that no
 | `data/mb.db` | MusicBrainz answers; rebuildable, but that takes days at one request per second |
 | `data/discogs.db` | Discogs answers and the Discogs links you set; the links cannot be rebuilt |
 | `data/deezer.db` | Deezer fallback answers; rebuildable in under an hour |
+| `data/playlists.db` | your playlist builders, the ids of the Spotify playlists FoundFM created, and which artists it showed when |
 | `data/img/custom/` | images you set in edit mode |
 | `data/config.json`, `data/spotify.token.json` | settings and the Spotify login (or just connect again) |
 
@@ -396,7 +445,7 @@ Run only one instance per data folder and port. `service/` is git-ignored for su
 ## Tests
 
 ```bash
-python -m unittest discover -s tests          # edit-log engine, search, clean-up queues, Spotify (fake Spotify)
+python -m unittest discover -s tests          # edit-log engine, search, clean-up queues, Spotify, playlists (all fakes)
 ```
 
 `tests/e2e_admin.py` exercises the admin API against a **throwaway instance**; its header explains how to start
@@ -414,8 +463,9 @@ app/ext.py          Deezer / iTunes album lookups for tracks without an album
 app/discogs.py      Discogs fallback for artists / albums MusicBrainz has no match for (needs a token)
 app/deezer.py       Deezer fallback for artists / albums neither has, and the Deezer matcher behind artwork
 app/spotify.py      Spotify scrobbling: login, recently-played poller, streaming history import
+app/playlists.py    playlist builders: rules, discovery (ListenBrainz, Deezer), Spotify matching and saving
 app/config.py       settings
-app/static/         the web app (index.html, app.js, admin.js, style.css)
+app/static/         the web app (index.html, app.js, admin.js, playlists.js, style.css)
 tests/              unit tests and the admin end-to-end check
 docs/architecture.md
 AGENTS.md           instructions for an AI agent handling an export
@@ -430,7 +480,10 @@ All data stays in `data/`, the CSV and `backups/`, all git-ignored. The only out
 album names for artwork and for entries MusicBrainz has no match for, and artist and track names of tracks without an album or after **Refresh data** on a track), and
 itunes.apple.com (artist and track names, in the same cases). With a Discogs token, also api.discogs.com (the names
 of artists and albums MusicBrainz has no match for, the Discogs ids of links you paste, and the token). With Spotify connected, also accounts.spotify.com (login and token refresh) and api.spotify.com
-(your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Nothing is sent when you
+(your recently played tracks); the Spotify tokens are kept in `data/spotify.token.json`. Building a playlist also
+asks api.deezer.com and api.listenbrainz.org / labs.api.listenbrainz.org (names and MusicBrainz ids of your top
+artists and of the artists found through them), and api.spotify.com (track searches, your saved tracks and
+playlists, and creating / filling FoundFM's own playlists when you save). Nothing is sent when you
 only browse already-cached pages. The server refuses requests with a foreign
 `Host` header and requires a local token for every write.
 

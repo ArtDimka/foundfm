@@ -30,10 +30,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import db as dbmod  # noqa: E402
+import spotify_guard  # noqa: E402
 
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
-SCOPE = "user-read-recently-played"
+# scrobbling needs only the first; the playlist builder (app/playlists.py) needs the rest. A token from before the
+# playlist builder keeps scrobbling; the Playlists page asks to reconnect (missing_scopes).
+PLAYLIST_SCOPES = ("playlist-read-private", "playlist-modify-private", "playlist-modify-public", "user-library-read")
+SCOPE = " ".join(("user-read-recently-played",) + PLAYLIST_SCOPES)
 CLIENT_ID = config.CFG["spotify_client_id"]
 POLL_SECONDS = int(config.CFG["spotify_poll_minutes"] * 60)
 PAGE = 50              # the most recently-played returns per request
@@ -72,6 +76,10 @@ class RateLimited(SpotifyError):
     def __init__(self, retry_after):
         super().__init__(f"Spotify asked to slow down (HTTP 429), waiting {retry_after}s")
         self.retry_after = retry_after
+
+
+class NetworkError(SpotifyError):
+    """Spotify could not be reached (no network, timeout, connection reset)."""
 
 
 def off():
@@ -126,6 +134,15 @@ def _save_token(tok):
 
 def connected():
     return _token_path().exists()
+
+
+def missing_scopes():
+    """Playlist scopes the stored token was not granted (a login from before the playlist builder) -> list."""
+    tok = _load_token()
+    if not tok:
+        return list(PLAYLIST_SCOPES)
+    have = set((tok.get("scope") or "").split())
+    return [s for s in PLAYLIST_SCOPES if s not in have]
 
 
 # ---------------------------------------------------------------- HTTP (the only door to Spotify)
@@ -185,7 +202,8 @@ def _token_request(form):
 def _store(d, old=None):
     tok = {"access_token": d["access_token"], "token_type": d.get("token_type", "Bearer"),
            "refresh_token": d.get("refresh_token") or (old or {}).get("refresh_token"),
-           "scope": d.get("scope", SCOPE), "expires_at": int(time.time()) + int(d.get("expires_in", 3600))}
+           # a refresh may leave `scope` out: the grant is still the old one, never assume the new scopes
+           "scope": d.get("scope") or (old or {}).get("scope") or ("" if old else SCOPE), "expires_at": int(time.time()) + int(d.get("expires_in", 3600))}
     _save_token(tok)
     return tok
 
@@ -247,19 +265,145 @@ def _access_token():
 
 
 def api_get(path, params=None):
-    """GET from the Web API; refreshes the token once on 401, raises RateLimited on 429."""
+    """GET from the Web API (the scrobble poller); refreshes the token once on 401, raises RateLimited on 429.
+    Goes through the guard without a budget: it is refused only while its own family is blocked, so a search or
+    playlist block never stops scrobbling."""
     url = f"{API}{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    fam = spotify_guard.family(url)
     for attempt in (1, 2):
+        _gate(fam, budget=False)
         s, h, body = _http("GET", url, headers={"Authorization": f"Bearer {_access_token()}",
                                                 "Accept": "application/json"})
         if s == 401 and attempt == 1:
             refresh()
             continue
         if s == 429:
-            raise RateLimited(_retry_after(h))
+            ra = _retry_after(h)
+            if ra > spotify_guard.LONG_BLOCK or _reason(body) == "QUOTA_EXCEEDED":
+                guard().on_429(fam, ra, _reason(body))   # a day-long block: remembered across restarts
+            raise RateLimited(ra)
         if s != 200:
             raise SpotifyError(f"Spotify API {path}: HTTP {s} {(_json(body).get('error') or {}).get('message', '')}".strip())
         return _json(body)
+
+
+# the playlist builder's door: paced, retries a short 429 / a 5xx on reads, and after a long 429 refuses every
+# call to that endpoint family until Spotify's deadline. The block, the pacing window and the daily budget live in
+# data/spotify_guard.db, so they hold across restarts and for every process using this data folder (server, CLI
+# builds, a second instance on a copy is NOT covered: give it FOUNDFM_NO_SPOTIFY=1).
+CALL_GAP = 0.25        # seconds between request starts
+SHORT_WAIT = 10        # a Retry-After up to this is waited out; a longer one stops the build
+PER_WINDOW = 20        # requests in any WINDOW seconds, all processes together (Spotify counts a rolling 30 s)
+WINDOW = 30
+# requests per 24 h, all processes; the scrobble poller is not counted. Spotify's Development Mode quota is per
+# developer account and shared with other apps of the same account (2026-12-21: ~1,500 requests in one day from
+# two apps ended in a ~24 h block on search and playlists).
+DAILY_TOTAL = 400
+DAILY_FAMILY = {"search": 200}
+GUARD_FILE = "spotify_guard.db"
+_call_last = [0.0]
+_blocked_until = [0.0]
+_sleep = time.sleep
+
+
+class BudgetExhausted(RateLimited):
+    """The daily request budget of this data folder is used up; nothing was sent."""
+
+    def __init__(self, msg, free_at):
+        SpotifyError.__init__(self, msg)
+        self.retry_after = max(int(free_at - time.time()) + 1, 1)
+
+
+class SearchCapReached(RateLimited):
+    """A build sent its maximum of search requests (playlists.MAX_SEARCHES); the rest comes from the cache."""
+
+    def __init__(self, cap):
+        SpotifyError.__init__(self, f"this build reached its limit of {cap} Spotify searches, the rest comes from "
+                                    "the cache (build again later for more)")
+        self.retry_after = 0
+
+
+def guard():
+    return spotify_guard.Guard(dbmod.DATA / GUARD_FILE, window=WINDOW, per_window=PER_WINDOW, min_gap=0,
+                               daily_total=DAILY_TOTAL, daily_family=DAILY_FAMILY, max_wait=SHORT_WAIT,
+                               sleep=lambda s: _sleep(s), label=f"foundfm:{os.getpid()}")
+
+
+def _gate(fam, budget=True):
+    """Ask the guard for a slot (sleeps for pacing); a blocked or over-budget family raises without a request."""
+    try:
+        guard().acquire(fam, budget=budget)
+    except spotify_guard.Blocked as e:
+        raise RateLimited(max(int(e.until - time.time()) + 1, 1)) from None
+    except spotify_guard.BudgetExhausted as e:
+        raise BudgetExhausted(f"Spotify daily budget of this FoundFM reached, no request sent: {e}", e.until) from None
+
+
+def _reason(body):
+    err = _json(body).get("error")
+    return err.get("reason") if isinstance(err, dict) else _json(body).get("reason")
+
+
+def guard_status():
+    """Requests in the last 30 s / 24 h, budgets and blocked endpoint families (for the UI and `status`)."""
+    try:
+        return guard().usage()
+    except sqlite3.Error as e:
+        return {"error": str(e)}
+
+
+def api_call(method, path, params=None, body=None):
+    """One Web API call -> parsed JSON ({} for an empty answer). `path` is "/me/..." or a full `next` URL."""
+    if off():
+        raise SpotifyError("Spotify is switched off on this instance (FOUNDFM_NO_SPOTIFY)")
+    url = path if path.startswith(API) else f"{API}{path}"
+    url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params) if params else ""
+    name = urllib.parse.urlparse(url).path.replace("/v1", "", 1)
+    fam = spotify_guard.family(url)
+    data = json.dumps(body).encode() if body is not None else None
+    delay, refreshed = 2, False
+    for attempt in range(4):
+        wait = _blocked_until[0] - time.time()
+        if wait > 0:
+            raise RateLimited(int(wait) + 1)
+        gap = _call_last[0] + CALL_GAP - time.monotonic()
+        if gap > 0:
+            _sleep(gap)
+        _gate(fam)     # shared window, daily budget, persisted blocks (raises before sending)
+        _call_last[0] = time.monotonic()
+        try:
+            h = {"Authorization": f"Bearer {_access_token()}", "Accept": "application/json"}
+            if data is not None:
+                h["Content-Type"] = "application/json"
+            s, hd, raw = _http(method, url, data, h)
+            if s == 401 and not refreshed:
+                refresh()
+                refreshed = True
+                continue
+        except OSError as e:   # no network / timeout; a POST is never repeated (it may have arrived)
+            if method != "GET" or attempt == 3:
+                raise NetworkError(f"Spotify API {method} {name}: no connection ({type(e).__name__})") from None
+            _sleep(delay)
+            delay *= 2
+            continue
+        if s == 429:
+            ra = _retry_after(hd)
+            if ra > SHORT_WAIT or attempt == 3 or _reason(raw) == "QUOTA_EXCEEDED":
+                # a long block: stored for every process and restart, only for this endpoint family (search and
+                # playlists are blocked separately; the scrobble poller goes on)
+                guard().on_429(fam, ra, _reason(raw))
+                raise RateLimited(ra)
+            _sleep(ra)
+            continue
+        if s >= 500 and method == "GET" and attempt < 3:  # never repeat a POST: it could create a second playlist
+            _sleep(delay)
+            delay *= 2
+            continue
+        if s not in (200, 201):
+            msg = (_json(raw).get("error") or {}) if isinstance(_json(raw).get("error"), dict) else {}
+            raise SpotifyError(f"Spotify API {method} {name}: HTTP {s} {msg.get('message', '')}".strip())
+        return _json(raw)
+    raise SpotifyError(f"Spotify API {method} {name}: no answer after retries")
 
 
 # ---------------------------------------------------------------- plays
@@ -517,6 +661,7 @@ def status():
     num = lambda k: int(st[k]) if st.get(k) else None  # noqa: E731
     return {"enabled": not off(), "configured": bool(CLIENT_ID), "connected": connected(),
             "redirect_uri": redirect_uri(), "poll_minutes": POLL_SECONDS / 60, "running": STATE["running"],
+            "scopes_missing": missing_scopes() if connected() else [],
             "next_poll": STATE["next_poll"], "last_poll": num("last_poll"), "last_added": num("last_added"),
             "last_error": st.get("last_error"),
             "plays": {"live": by.get(("live", 1), 0), "import": by.get(("import", 1), 0),
